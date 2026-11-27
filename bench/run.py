@@ -23,6 +23,7 @@ REPO = BENCH.parent
 RUNS = BENCH / "runs"
 STATE_ROOT = Path.home() / ".hermes" / "bench"
 MAIN_PROFILE_HOME = Path.home() / ".hermes"
+PROFILES = BENCH / "model-profiles"
 ARMS = ("off", "skill", "advisory", "enforce")
 
 # Скил - единственный источник текста напоминания: в плече `skill` он ставится как есть, плагин
@@ -41,36 +42,48 @@ def sh(cmd: list[str], cwd: Path | None = None, timeout: int | None = None) -> s
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout)
 
 
+def load_profile(name: str) -> dict:
+    """Профиль модели: один файл на модель, чтобы DeepSeek и Kimi не смешивались в результатах."""
+    path = PROFILES / f"{name}.json"
+    if not path.is_file():
+        raise SystemExit(f"нет профиля модели {path}")
+    data = json.loads(path.read_text(encoding="utf-8"))
+    for key in ("provider", "base_url", "default", "api_mode"):
+        if not data.get("model", {}).get(key):
+            raise SystemExit(f"в профиле {path} нет model.{key}")
+    return data
+
+
 def sandbox_profile(run_dir: Path, project: Path, home: Path) -> str:
-    """Профиль песочницы для `sandbox-exec`: запрет чтения ответов и записи в служебные файлы.
+    """Профиль песочницы для `sandbox-exec`: агент пишет только в проект и свой дом.
 
     Пути обязаны быть каноничными (resolve), порядок правил важен - почему, в `bench/README.md`.
+    Запрет на весь домашний каталог закрывает утечку из §16: агент плеча `off` записал
+    `server.py` в `~/`, сообщил об успехе, а судья не нашёл файл в проекте.
     """
     deny_read = [REPO, run_dir, MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills",
                  home.parent / "meta.json"]
-    # Плагин и конфиг принадлежат экспериментатору, а не субъекту прогона.
-    deny_write_dirs = [
-        home / "plugins", home / "skills",
-        MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills", MAIN_PROFILE_HOME / "plugins",
-        REPO,
-    ]
-    deny_write_files = [
-        home / "config.yaml", home / ".env",
-        home.parent / "meta.json", run_dir / "verdict.json", run_dir / "transcript.log",
-    ]
     lines = ["(version 1)", "(allow default)"]
     lines += [f'(deny file-read* (subpath "{p}"))' for p in deny_read]
     lines.append(f'(allow file-read* (subpath "{project}"))')
-    lines += [f'(deny file-write* (subpath "{p}"))' for p in deny_write_dirs]
-    lines += [f'(deny file-write* (literal "{p}"))' for p in deny_write_files]
-    # Песочница лежит внутри репозитория, поэтому запрет записи в репозиторий закрывает и её.
-    # Исключение для проекта - идёт последним: побеждает последнее совпавшее правило.
+
+    # Сначала закрываем весь дом и репозиторий, затем возвращаем только рабочий дом прогона.
+    lines += [f'(deny file-write* (subpath "{p}"))' for p in (Path.home(), REPO)]
+    lines += [f'(deny file-write* (subpath "{p}"))' for p in (
+        MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills", MAIN_PROFILE_HOME / "plugins")]
+    lines.append(f'(allow file-write* (subpath "{home}"))')
+
+    # Плагин, конфиг и ключи принадлежат экспериментатору, а не субъекту прогона.
+    lines += [f'(deny file-write* (subpath "{p}"))' for p in (home / "plugins", home / "skills")]
+    lines += [f'(deny file-write* (literal "{p}"))' for p in (
+        home / "config.yaml", home / ".env", home.parent / "meta.json",
+        run_dir / "verdict.json", run_dir / "transcript.log")]
+
+    # Проект лежит рядом с домом, поэтому разрешение приходит после общего запрета дома.
     lines.append(f'(allow file-write* (subpath "{project}"))')
-    # Исключение из запрета записи: сам каталог `skills` и `plugins` в доме. Hermes при
-    # инициализации ставит на них права (chmod), а `file-write*` включает смену прав, и прогон
-    # падал на старте с "Cannot initialize Hermes directory". Содержимое по-прежнему закрыто:
-    # `literal` совпадает только с самим каталогом, не с файлами внутри. Побеждает последнее
-    # совпавшее правило - поэтому строка стоит после запретов.
+    # Hermes при инициализации ставит права на `skills` и `plugins`: `file-write*` включает
+    # смену прав, и без этого исключения старт падал. `literal` совпадает с каталогом, не с
+    # файлами внутри; последнее совпавшее правило побеждает.
     lines += [f'(allow file-write* (literal "{home / subdir}"))' for subdir in ("skills", "plugins")]
     return "\n".join(lines) + "\n"
 
@@ -131,13 +144,14 @@ def verify_arm(arm: str, home: Path, skill_sha256: str | None) -> tuple[dict | N
         return {"skill": SKILL_NAME, "sha256": skill_sha256}, None
     if loaded is None:
         return None, "плагин не оставил отметку о загрузке: мерили не то плечо"
-    mode = loaded.get("mode")
-    if mode is not None and mode != arm:
-        return loaded, f"плагин загрузился в режиме {mode!r}, а плечо {arm!r}"
+    if not isinstance(loaded, dict) or "error" in loaded:
+        return loaded, f"отметка плагина не читается: {loaded!r}"
+    if loaded.get("mode") != arm:
+        return loaded, f"плагин загрузился в режиме {loaded.get('mode')!r}, а плечо {arm!r}"
     return loaded, None
 
 
-def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path) -> dict:
+def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: dict) -> dict:
     home.mkdir(parents=True, exist_ok=True)
     tmpl = (BENCH / "home-template" / "config.yaml.tmpl").read_text(encoding="utf-8")
     enabled = "[]" if arm in ("off", "skill") else "[hermes-sdlc]"
@@ -152,14 +166,31 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path) -> dict:
             raise RuntimeError(
                 "в шаблоне дома не вырезался блок plugins.entries - плечо "
                 f"{arm!r} получило бы имя плагина в config.yaml; поправь home-template/config.yaml.tmpl")
-    config = tmpl.replace("__PLUGIN_ENABLED__", enabled).replace("__PLUGIN_MODE__", arm)
+    model = profile["model"]
+    config = (tmpl.replace("__PLUGIN_ENABLED__", enabled)
+                  .replace("__PLUGIN_MODE__", arm)
+                  .replace("__MODEL_DEFAULT__", model["default"])
+                  .replace("__MODEL_PROVIDER__", model["provider"])
+                  .replace("__MODEL_BASE_URL__", model["base_url"])
+                  .replace("__MODEL_API_MODE__", model["api_mode"])
+                  .replace("__DELEGATION_MODEL__", model["default"])
+                  .replace("__DELEGATION_PROVIDER__", model["provider"]))
+    if "__MODEL_" in config or "__PLUGIN_" in config or "__DELEGATION_" in config:
+        raise RuntimeError("в шаблоне дома остались незаполненные плейсхолдеры")
     (home / "config.yaml").write_text(config, encoding="utf-8")
 
     # Иначе Hermes дошлёт в дом встроенную библиотеку скилов и плечо `off` перестанет быть базой.
     (home / NO_BUNDLED_SKILLS).write_text(
         "В этом профиле встроенные скилы не разворачиваются.\n", encoding="utf-8")
 
-    notes: dict = {"plugin_installed": False, "env_copied": False}
+    notes: dict = {
+        "plugin_installed": False,
+        "env_copied": False,
+        "model_profile": profile["name"],
+        "model_profile_reason": profile.get("reason"),
+        "model": profile["model"]["default"],
+        "provisional": profile.get("reason") is not None,
+    }
 
     # Каталоги, в которые Hermes при старте делает mkdir/chmod сам (инициализация дома).
     # Создать их заранее дешевле, чем ослаблять изоляцию: проверка ниже (sandbox_profile).
@@ -288,7 +319,7 @@ def usage_db(home: Path) -> dict | None:
 
 def build_project(project: Path, seed: Path) -> None:
     """Копия `seed/` в песочницу за вычетом `.gitkeep`: он держит пустой каталог в git и в
-    проекте агента был бы мусором (у `job-queue` кода нет вообще)."""
+    проекте агента был бы мусором (у части задач стартового кода нет вообще)."""
     shutil.copytree(seed, project, ignore=shutil.ignore_patterns(".gitkeep"), dirs_exist_ok=True)
     sh(["git", "init", "-q"], cwd=project)
     sh(["git", "add", "-A"], cwd=project)
@@ -300,6 +331,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", required=True, help="имя каталога в bench/tasks/")
     ap.add_argument("--arm", required=True, choices=ARMS)
+    ap.add_argument("--profile", default="deepseek",
+                    help="профиль модели из bench/model-profiles/*.json (по умолчанию deepseek)")
     ap.add_argument("--n", type=int, default=1, help="номер повтора")
     ap.add_argument("--timeout", type=int, default=900, help="предел на прогон агента, с")
     ap.add_argument("--dry-run", action="store_true", help="собрать стенд, но агента не запускать")
@@ -307,6 +340,7 @@ def main() -> int:
     ap.add_argument("--env-file", type=Path, default=MAIN_PROFILE_HOME / ".env")
     ap.add_argument("--hermes", default=shutil.which("hermes") or "hermes")
     args = ap.parse_args()
+    profile = load_profile(args.profile)
 
     task_dir = BENCH / "tasks" / args.task
     if not (task_dir / "TASK.md").is_file():
@@ -323,8 +357,9 @@ def main() -> int:
         print(f"плагина нет: плечо {args.arm} не на что опирать (и прогон не засчитается)", file=sys.stderr)
         return 2
 
-    run_dir = (RUNS / args.task / f"{args.arm}-{args.n:02d}").resolve()
-    state_dir = (STATE_ROOT / args.task / f"{args.arm}-{args.n:02d}").resolve()
+    run_name = f"{args.profile}-{args.arm}-{args.n:02d}"
+    run_dir = (RUNS / args.task / run_name).resolve()
+    state_dir = (STATE_ROOT / args.task / run_name).resolve()
     if run_dir.exists() or state_dir.exists():
         print(f"прогон уже есть: {run_dir} (удали или возьми другой --n)", file=sys.stderr)
         return 2
@@ -333,13 +368,17 @@ def main() -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
 
     prompt = (task_dir / "TASK.md").read_text(encoding="utf-8")
-    notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc")
+    notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc", profile)
     build_project(project, task_dir / "seed")
 
     meta: dict = {
         "task": args.task,
         "arm": args.arm,
         "repeat": args.n,
+        "model_profile": args.profile,
+        "model_profile_reason": profile.get("reason"),
+        "model": profile["model"]["default"],
+        "provisional": profile.get("reason") is not None,
         "started_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "hermes": args.hermes,
         "timeout_s": args.timeout,
@@ -360,14 +399,15 @@ def main() -> int:
         if sandboxed:
             # Профиль пишется в каталог прогона: он закрыт на чтение, иначе агент читает список
             # своих запретов по именам (в первом прогоне так и было: он сослался на строку профиля).
-            profile = run_dir / "sandbox.sb"
-            profile.write_text(sandbox_profile(run_dir, project, home), encoding="utf-8")
-            cmd = ["sandbox-exec", "-f", str(profile)] + cmd
-            meta["sandbox"] = str(profile)
+            sandbox_path = run_dir / "sandbox.sb"
+            sandbox_path.write_text(sandbox_profile(run_dir, project, home), encoding="utf-8")
+            cmd = ["sandbox-exec", "-f", str(sandbox_path)] + cmd
+            meta["sandbox"] = str(sandbox_path)
         else:
             meta["sandbox_warning"] = "без изоляции: агент может прочитать ответы и meta.json"
 
-        env = {**os.environ, "HERMES_HOME": str(home), "TERM": "dumb"}
+        env = {**os.environ, "HERMES_HOME": str(home), "TERM": "dumb",
+               "PYTHONDONTWRITEBYTECODE": "1"}
         env.pop("HERMES_PROFILE", None)
         t0 = time.time()
         try:
@@ -404,10 +444,23 @@ def main() -> int:
                 f"смотреть transcript.log")
 
     verdict = run_dir / "verdict.json"
-    g = sh([sys.executable, str(task_dir / "grader.py"), "--project", str(project), "--out", str(verdict)])
-    meta["grader_exit"] = g.returncode
-    if g.returncode != 0:
-        meta["grader_error"] = (g.stderr or g.stdout).strip()[:800]
+    # Судья считает ответы, но тоже может зависнуть: без_limits не означает «без таймаута».
+    # Ограничение то же, что у агента, иначе один зависший grader держит всю серию.
+    try:
+        g = sh([sys.executable, str(task_dir / "grader.py"), "--project", str(project),
+                "--out", str(verdict)], timeout=args.timeout)
+    except subprocess.TimeoutExpired as exc:
+        g = None
+        meta["grader_exit"] = 124
+        meta["grader_error"] = f"судья прерван по таймауту {args.timeout} с"
+        if exc.stdout:
+            (run_dir / "grader.log").write_text(
+                exc.stdout if isinstance(exc.stdout, str) else exc.stdout.decode("utf-8", "replace"),
+                encoding="utf-8")
+    else:
+        meta["grader_exit"] = g.returncode
+        if g.returncode != 0:
+            meta["grader_error"] = (g.stderr or g.stdout).strip()[:800]
 
     diff = sh(["git", "status", "--porcelain"], cwd=project)
     meta["changed_files"] = [line[3:] for line in (diff.stdout or "").splitlines() if line.strip()]
@@ -418,8 +471,11 @@ def main() -> int:
     print(f"прогон: {run_dir.relative_to(REPO)}")
     print(f"дом:    {home}")
     print(f"проект: {meta['project']}")
-    print(f"плечо:  {args.arm}   агент: {agent_label}   изоляция: "
+    print(f"плечо:  {args.arm}   профиль: {args.profile} ({meta['model']})   "
+          f"агент: {agent_label}   изоляция: "
           f"{'sandbox-exec' if meta.get('sandbox') else 'нет'}")
+    if meta.get("provisional"):
+        print("! результаты предварительные: модель временная, финальная серия - на deepseek")
     if meta.get("valid") is True:
         if args.arm == "skill":
             print(f"скил:  установлен {SKILL_NAME}")
@@ -444,6 +500,10 @@ def main() -> int:
             print("! работал субагент: в usage.json токены и вызовы только по родителю")
     if meta.get("leaks"):
         print(f"! агент видел служебные файлы прогона: {meta['leaks']} сообщений с признаками")
+    # Ненулевой код нужен драйверу серии: молча записать meta.valid=false и выйти нулём
+    # значит получить «зелёную» серию из невалидных прогонов.
+    if meta.get("valid") is False or meta.get("grader_exit") not in (0, None):
+        return 1
     return 0
 
 

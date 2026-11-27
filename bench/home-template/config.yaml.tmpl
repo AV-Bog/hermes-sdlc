@@ -1,12 +1,17 @@
-# Шаблон дома прогона. Плейсхолдеры __PLUGIN_ENABLED__ и __PLUGIN_MODE__ подставляет run.py.
+# Шаблон дома прогона. Плейсхолдеры модели и плагина подставляет run.py.
 # Правило: здесь только то, что определяет условия задачи, и ничего, что несёт опыт агента
 # (никаких memories, skills, external_dirs, SOUL.md).
 
 model:
-  default: deepseek-flash
-  provider: deepseek
-  base_url: https://api.deepseek.com/v1
-  api_mode: chat_completions
+  default: __MODEL_DEFAULT__
+  provider: __MODEL_PROVIDER__
+  base_url: __MODEL_BASE_URL__
+  api_mode: __MODEL_API_MODE__
+
+# Субагенты финальной серии идут на той же модели, что и родитель (без наследования «по умолчанию»).
+delegation:
+  model: __DELEGATION_MODEL__
+  provider: __DELEGATION_PROVIDER__
 
 agent:
   max_turns: 80

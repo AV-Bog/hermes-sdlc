@@ -1,0 +1,10 @@
+{
+  "name": "kimi",
+  "reason": "deepseek quota exhausted",
+  "model": {
+    "provider": "kimi-coding",
+    "base_url": "https://api.kimi.com/coding",
+    "default": "kimi-k3",
+    "api_mode": "anthropic_messages"
+  }
+}

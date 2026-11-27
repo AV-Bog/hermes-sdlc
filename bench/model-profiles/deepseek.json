@@ -1,0 +1,10 @@
+{
+  "name": "deepseek",
+  "reason": null,
+  "model": {
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com/v1",
+    "default": "deepseek-flash",
+    "api_mode": "chat_completions"
+  }
+}
