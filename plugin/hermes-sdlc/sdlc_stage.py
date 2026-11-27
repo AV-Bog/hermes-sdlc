@@ -1,19 +1,22 @@
 """Этап работы выводится из файлов проекта, а не хранится счётчиком.
 
-В M1 два этапа: `design` и `code`. Вход в `code` - `design.md` с обязательными разделами и
-списком файлов. Третий этап, `verify`, появится в M2, когда плагин сможет сам сверить
-объявленные файлы с диском: пока сверки нет, этап по ней не определить.
+Три этапа: `design`, `code`, `verify`. Вход в `code` - `design.md` с обязательными разделами
+и списком файлов; вход в `verify` - все объявленные файлы на диске. `inspect()` смотрит только
+на текст плана и по-прежнему возвращает `code`: сверка с диском живёт в `detect_stage()`.
 """
 
 from __future__ import annotations
 
+import hashlib
 import re
+import stat
 from dataclasses import dataclass
-from pathlib import Path
+from pathlib import Path, PurePosixPath
 from typing import Optional, Tuple
 
 DESIGN = "design"
 CODE = "code"
+VERIFY = "verify"
 
 DESIGN_FILE = "design.md"
 ARCH_SECTION = "архитектура"
@@ -33,6 +36,15 @@ _HEADER = re.compile(r"^\s{0,3}(#{1,6})\s+(.*?)\s*$")
 _BOLD_HEADER = re.compile(r"^\s{0,3}\*\*(.+?)\*\*\s*:?\s*$")
 _BULLET = re.compile(r"^\s*[-*+]\s+(.*)$")
 _PATH_LIKE = re.compile(r"^[A-Za-z0-9_./-]+$")
+_VERSION = re.compile(r"^\d+(?:\.\d+)+$")
+
+# Файлы без расширения тоже бывают объявлены в плане. Список закрытый, чтобы случайная строка
+# текста не превратилась в путь.
+ROOT_FILE_NAMES = frozenset({
+    "Dockerfile", "Makefile", "LICENSE", "README", ".env", ".gitignore", ".dockerignore",
+    "go.mod", "go.sum", "Cargo.toml", "Cargo.lock", "pom.xml", "build.gradle", "Gemfile",
+    "package.json", "Procfile",
+})
 # Нумерация в заголовке: агент пишет `## 3. Архитектура` и `## 7. Файлы`, и без снятия номера
 # раздел не опознаётся. Число в начале строки не делает план хуже.
 _ENUMERATION = re.compile(r"^(?:раздел\s*)?\d+[.)]?\s+")
@@ -103,11 +115,24 @@ def _section_body(text: str, headers: Tuple[Tuple[str, int], ...], name: str) ->
 
 
 def _looks_like_path(candidate: str) -> bool:
-    if not candidate or candidate.startswith(("http://", "https://")) or ".." in candidate:
+    if not candidate or candidate.startswith(("http://", "https://")):
         return False
-    if not _PATH_LIKE.match(candidate):
+    if _VERSION.match(candidate) or not _PATH_LIKE.match(candidate):
         return False
-    return Path(candidate).suffix.lower() in CODE_EXTENSIONS
+    pure = PurePosixPath(candidate)
+    if pure.is_absolute() or ".." in pure.parts:
+        return False
+    return ("/" in candidate or candidate in ROOT_FILE_NAMES
+            or Path(candidate).suffix.lower() in CODE_EXTENSIONS)
+
+
+def _inside_root(root: Path, relative: str) -> bool:
+    """Последняя линия обороны: объявленный путь после resolve остаётся в root."""
+    try:
+        (root / relative).resolve().relative_to(root.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return False
+    return True
 
 
 def declared_files(text: str) -> Tuple[str, ...]:
@@ -150,25 +175,62 @@ def inspect(text: Optional[str]) -> Inspection:
     return Inspection(CODE, "план объявлен: " + ", ".join(files), files=files)
 
 
+def _file_state(root: Path, relative: str) -> Tuple[str, bool, Optional[int]]:
+    """Признак объявленного файла для кэша: путь, наличие и время правки.
+
+    Без наличия файла кэш, ключённый только по `design.md`, не замечал бы появление файлов:
+    план не меняется, а этап должен перейти в `verify`.
+    """
+    path = root / relative
+    try:
+        info = path.lstat()
+    except OSError:
+        return (relative, False, None)
+    if not stat.S_ISREG(info.st_mode):
+        return (relative, False, None)
+    try:
+        path.resolve().relative_to(root.resolve())
+    except (OSError, ValueError, RuntimeError):
+        return (relative, False, None)
+    return (relative, True, info.st_mtime_ns)
+
+
+def _files_state(root: Path, files: Tuple[str, ...]) -> Tuple[Tuple[str, bool, Optional[int]], ...]:
+    return tuple(_file_state(root, relative) for relative in files)
+
+
 def detect_stage(root: Path) -> Inspection:
-    """Осмотр корня проекта. Читается один файл, поэтому результат кэшируется по времени правки."""
-    path = Path(root) / DESIGN_FILE
-    try:
-        stat = path.stat()
-    except OSError:
-        _CACHE.pop(str(path), None)
-        return inspect(None)
+    """Осмотр корня проекта: этап зависит и от плана, и от объявленных файлов на диске."""
+    root = Path(root)
+    path = root / DESIGN_FILE
     key = str(path)
-    stamp = (stat.st_mtime_ns, stat.st_size)
-    cached = _CACHE.get(key)
-    if cached is not None and cached[0] == stamp:
-        return cached[1]
     try:
-        text = path.read_text(encoding="utf-8", errors="replace")
+        data = path.read_bytes()
     except OSError:
+        _CACHE.pop(key, None)
         return inspect(None)
-    result = inspect(text)
-    _CACHE[key] = (stamp, result)
+    # Хэш содержимого, а не mtime+size: `cp -p` и os.utime не должны прятать правку плана.
+    stamp = hashlib.sha256(data).digest()
+    cached = _CACHE.get(key)
+    if cached is not None:
+        # Состояние файлов считаем до сравнения с кэшем: файл может появиться без правки плана.
+        state = _files_state(root, cached[1].files)
+        if cached[0] == stamp and cached[2] == state:
+            return cached[1]
+    result = inspect(data.decode("utf-8", errors="replace"))
+    if result.stage == CODE:
+        unsafe = tuple(relative for relative in result.files if not _inside_root(root, relative))
+        if unsafe:
+            result = Inspection(CODE, "в плане объявлены пути вне проекта: " + ", ".join(unsafe),
+                                files=result.files)
+        missing = tuple(relative for relative in result.files
+                        if not _file_state(root, relative)[1])
+        if missing:
+            result = Inspection(CODE, "в плане объявлены файлы, которых нет на диске: "
+                                + ", ".join(missing), files=result.files)
+        else:
+            result = Inspection(VERIFY, "все файлы из плана на диске", files=result.files)
+    _CACHE[key] = (stamp, result, _files_state(root, result.files))
     return result
 
 

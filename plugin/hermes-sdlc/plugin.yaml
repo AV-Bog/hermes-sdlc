@@ -1,5 +1,5 @@
 name: hermes-sdlc
-version: 0.1.0
+version: 0.3.0
 description: "Этапы разработки: этап выводится из файлов проекта, действие, несовместимое с этапом, блокируется до исполнения."
 author: "Богданова Арина"
 license: MIT
@@ -8,8 +8,10 @@ hooks:
   - pre_llm_call
   - pre_tool_call
   - post_tool_call
+  - pre_verify
 provides_hooks:
   - on_session_start
   - pre_llm_call
   - pre_tool_call
   - post_tool_call
+  - pre_verify

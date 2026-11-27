@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import os
 import tempfile
 import unittest
 from pathlib import Path
@@ -54,6 +55,7 @@ class InspectTest(unittest.TestCase):
         self.assertIn("архитектура", result.reason)
 
     def test_full_plan_switches_to_code(self) -> None:
+        """`inspect` смотрит только на текст: сверка с диском живёт в `detect_stage`."""
         result = stage.inspect(DESIGN_OK)
         self.assertEqual(result.stage, stage.CODE)
         self.assertEqual(result.files, ("src/store.py", "src/cli.py", "tests/test_store.py"))
@@ -106,12 +108,60 @@ class InspectTest(unittest.TestCase):
                                        "- https://example.com/queue.py")
         self.assertEqual(stage.declared_files(text), ())
 
+    def test_absolute_and_parent_paths_are_not_declared(self) -> None:
+        text = (DESIGN_OK.replace("- `src/store.py`", "- /etc/config.json")
+                         .replace("- src/cli.py  (новый модуль разбора аргументов)",
+                                  "- /tmp/other.py")
+                         .replace("- tests/test_store.py", "- ../secret.py"))
+        self.assertEqual(stage.declared_files(text), ())
+        self.assertEqual(stage.inspect(text).stage, stage.DESIGN)
+
+    def test_dotted_name_is_still_a_path(self) -> None:
+        """`src/v1.2/app.py` не имеет '..' как компоненту и должен остаться путём."""
+        text = DESIGN_OK.replace("- `src/store.py`", "- src/v1.2/app.py")
+        self.assertIn("src/v1.2/app.py", stage.declared_files(text))
+
+    def test_root_files_without_extension_are_declared(self) -> None:
+        text = DESIGN_OK.replace("- `src/store.py`", "- Dockerfile")
+        self.assertIn("Dockerfile", stage.declared_files(text))
+        self.assertNotIn("0.1.0", stage.declared_files(
+            DESIGN_OK.replace("- `src/store.py`", "- 0.1.0")))
+
 
 class DetectStageTest(unittest.TestCase):
     def setUp(self) -> None:
         self.tmp = tempfile.TemporaryDirectory()
         self.addCleanup(self.tmp.cleanup)
         self.root = Path(self.tmp.name)
+
+    def _write_plan(self) -> None:
+        (self.root / "design.md").write_text(DESIGN_OK, encoding="utf-8")
+
+    def _write_declared(self) -> None:
+        for relative in ("src/store.py", "src/cli.py", "tests/test_store.py"):
+            path = self.root / relative
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text("# файл из плана\n", encoding="utf-8")
+
+    def test_absolute_paths_do_not_move_stage_to_verify(self) -> None:
+        text = (DESIGN_OK.replace("- `src/store.py`", "- /etc/config.json")
+                         .replace("- src/cli.py  (новый модуль разбора аргументов)",
+                                  "- /tmp/other.py")
+                         .replace("- tests/test_store.py", "- ../secret.py"))
+        (self.root / "design.md").write_text(text, encoding="utf-8")
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.DESIGN)
+
+    def test_declared_symlink_to_external_file_keeps_code_stage(self) -> None:
+        self._write_plan()
+        outside = self.root.parent / "external_store.py"
+        outside.write_text("# вне\n", encoding="utf-8")
+        self.addCleanup(lambda: outside.unlink(missing_ok=True))
+        declared = self.root / "src" / "store.py"
+        declared.parent.mkdir(parents=True, exist_ok=True)
+        declared.symlink_to(outside)
+        result = stage.detect_stage(self.root)
+        self.assertEqual(result.stage, stage.CODE)
+        self.assertIn("src/store.py", result.reason)
 
     def test_missing_file(self) -> None:
         self.assertEqual(stage.detect_stage(self.root).stage, stage.DESIGN)
@@ -126,6 +176,62 @@ class DetectStageTest(unittest.TestCase):
         self.assertEqual(stage.detect_stage(self.root).stage, stage.DESIGN)
         path.write_text(DESIGN_OK, encoding="utf-8")
         self.assertEqual(stage.detect_stage(self.root).stage, stage.CODE)
+
+    def test_missing_declared_files_keep_code_and_are_named(self) -> None:
+        self._write_plan()
+        path = self.root / "src" / "store.py"
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text("# есть\n", encoding="utf-8")
+        result = stage.detect_stage(self.root)
+        self.assertEqual(result.stage, stage.CODE)
+        self.assertIn("src/cli.py", result.reason)
+        self.assertIn("tests/test_store.py", result.reason)
+        self.assertNotIn("src/store.py", result.reason)
+        self.assertEqual(result.files, ("src/store.py", "src/cli.py", "tests/test_store.py"))
+
+    def test_all_declared_files_switch_to_verify(self) -> None:
+        self._write_plan()
+        self._write_declared()
+        result = stage.detect_stage(self.root)
+        self.assertEqual(result.stage, stage.VERIFY)
+        self.assertEqual(result.reason, "все файлы из плана на диске")
+        self.assertEqual(result.files, ("src/store.py", "src/cli.py", "tests/test_store.py"))
+
+    def test_cache_notices_new_file_without_plan_change(self) -> None:
+        """План не трогаем: кэш ключён и по состоянию объявленных файлов."""
+        self._write_plan()
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.CODE)
+        self._write_declared()
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.VERIFY)
+
+    def test_cache_notices_deleted_declared_file(self) -> None:
+        self._write_plan()
+        self._write_declared()
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.VERIFY)
+        (self.root / "src" / "cli.py").unlink()
+        result = stage.detect_stage(self.root)
+        self.assertEqual(result.stage, stage.CODE)
+        self.assertIn("src/cli.py", result.reason)
+
+    def test_hash_cache_notices_edit_with_same_mtime(self) -> None:
+        plan = self.root / "design.md"
+        plan.write_text(DESIGN_NO_FILES, encoding="utf-8")
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.DESIGN)
+        stat = plan.stat()
+        plan.write_text(DESIGN_OK, encoding="utf-8")
+        os.utime(plan, ns=(stat.st_atime_ns, stat.st_mtime_ns))
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.CODE)
+
+    def test_unreadable_plan_drops_cache(self) -> None:
+        plan = self.root / "design.md"
+        plan.write_text(DESIGN_OK, encoding="utf-8")
+        key = str(plan)
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.CODE)
+        self.assertIn(key, stage._CACHE)
+        plan.unlink()
+        plan.symlink_to(self.root / "missing.md")
+        self.assertEqual(stage.detect_stage(self.root).stage, stage.DESIGN)
+        self.assertNotIn(key, stage._CACHE)
 
 
 if __name__ == "__main__":
