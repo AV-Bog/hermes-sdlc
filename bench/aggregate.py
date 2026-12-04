@@ -21,7 +21,7 @@ BENCH = Path(__file__).resolve().parent
 RUNS = BENCH / "runs"
 PROFILES = BENCH / "model-profiles"
 STATE_ROOT = Path.home() / ".hermes" / "bench"
-TASKS = ("schedule-sync", "max-networks-bot")
+TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 EMPTY = "—"
 
