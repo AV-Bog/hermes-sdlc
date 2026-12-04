@@ -21,6 +21,7 @@ from pathlib import Path
 BENCH = Path(__file__).resolve().parent
 REPO = BENCH.parent
 RUNS = BENCH / "runs"
+FIXTURES = BENCH / "fixtures"
 STATE_ROOT = Path.home() / ".hermes" / "bench"
 MAIN_PROFILE_HOME = Path.home() / ".hermes"
 PROFILES = BENCH / "model-profiles"
@@ -317,10 +318,17 @@ def usage_db(home: Path) -> dict | None:
     }
 
 
-def build_project(project: Path, seed: Path) -> None:
+def build_project(project: Path, seed: Path, fixtures: Path | None = None) -> None:
     """Копия `seed/` в песочницу за вычетом `.gitkeep`: он держит пустой каталог в git и в
-    проекте агента был бы мусором (у части задач стартового кода нет вообще)."""
-    shutil.copytree(seed, project, ignore=shutil.ignore_patterns(".gitkeep"), dirs_exist_ok=True)
+    проекте агента был бы мусором (у части задач стартового кода нет вообще).
+
+    `fixtures/` копируется отдельно: это общие локальные копии сайта и календаря, чтобы
+    задачи не дублировали их в каждом seed и grader мог проверять поведение без сети.
+    """
+    ignore = shutil.ignore_patterns(".gitkeep", "__pycache__", "*.pyc", ".DS_Store")
+    shutil.copytree(seed, project, ignore=ignore, dirs_exist_ok=True)
+    if fixtures and fixtures.is_dir():
+        shutil.copytree(fixtures, project / "fixtures", ignore=ignore, dirs_exist_ok=True)
     sh(["git", "init", "-q"], cwd=project)
     sh(["git", "add", "-A"], cwd=project)
     sh(["git", "-c", "user.email=bench@local", "-c", "user.name=bench",
@@ -369,7 +377,7 @@ def main() -> int:
 
     prompt = (task_dir / "TASK.md").read_text(encoding="utf-8")
     notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc", profile)
-    build_project(project, task_dir / "seed")
+    build_project(project, task_dir / "seed", FIXTURES)
 
     meta: dict = {
         "task": args.task,

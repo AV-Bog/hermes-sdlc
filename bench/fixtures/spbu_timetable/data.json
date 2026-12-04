@@ -1,0 +1,85 @@
+{
+  "fields": [
+    {"code": "MATH", "name": "Mathematics and Mechanics"},
+    {"code": "PHYS", "name": "Physics"}
+  ],
+  "programs": {
+    "MATH": [
+      {
+        "id": "19912",
+        "name": "Mathematical Software and Administration of Information Systems",
+        "groups": ["455639", "455614"]
+      }
+    ],
+    "PHYS": [
+      {
+        "id": "12345",
+        "name": "Physics",
+        "groups": ["500001"]
+      }
+    ]
+  },
+  "groups": {
+    "455639": {
+      "field": "MATH",
+      "program": "19912",
+      "name": "Математическое обеспечение и администрирование информационных систем В1.1027.2025",
+      "events": [
+        {
+          "date": "2026-12-01",
+          "time": "10:00–11:30",
+          "subject": "Basics of algorithmization and data structures",
+          "kind": "lecture",
+          "room": "10-ya liniya V.O. 31-33, letter A, 87",
+          "educator": "Tsvetkov A."
+        },
+        {
+          "date": "2026-12-03",
+          "time": "12:00–13:30",
+          "subject": "Modern programming languages - Java",
+          "kind": "practice",
+          "room": "10-ya liniya V.O. 31-33, letter A, 9",
+          "educator": "Ivanov I."
+        },
+        {
+          "date": "2026-12-05",
+          "time": "14:00–15:30",
+          "subject": "Computer networks",
+          "kind": "lecture",
+          "room": "Botanicheskaya 17",
+          "educator": "Petrov P."
+        }
+      ]
+    },
+    "455614": {
+      "field": "MATH",
+      "program": "19912",
+      "name": "Математическое обеспечение и администрирование информационных систем 25/1027- 2ой семестр",
+      "events": [
+        {
+          "date": "2026-12-02",
+          "time": "18:00–19:30",
+          "subject": "Probability theory",
+          "kind": "practice",
+          "room": "10-ya liniya V.O. 31-33, letter A, 12",
+          "educator": "Sidorova S."
+        }
+      ]
+    },
+    "500001": {
+      "field": "PHYS",
+      "program": "12345",
+      "name": "Physics group 1",
+      "events": [
+        {
+          "date": "2026-12-02",
+          "time": "09:00–10:30",
+          "subject": "Quantum mechanics",
+          "kind": "lecture",
+          "room": "Ulyanovskaya 1",
+          "educator": "Fedorov F."
+        }
+      ]
+    }
+  }
+}
