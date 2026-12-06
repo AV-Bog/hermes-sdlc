@@ -11,7 +11,9 @@ import hashlib
 import json
 import os
 import platform
+import re
 import shutil
+import signal
 import sqlite3
 import subprocess
 import sys
@@ -34,10 +36,11 @@ SKILL_SRC = REPO / "plugin" / "hermes-sdlc" / "SKILL.md"
 SKILL_NAME = "sdlc-stages"
 NO_BUNDLED_SKILLS = ".no-bundled-skills"
 SKILL_TOOLS = ("skill_view", "skills_list")  # имена Hermes v0.21.4: при обновлении сверить
-# Признаки того, что агент прочитал служебные файлы прогона: отметка о загрузке плагина и маркер
-# профиля. Имя репозитория в маркерах намеренно нет: оно стоит в пути рабочего каталога, и признак
-# срабатывал на каждом прогоне - шум вместо индикатора.
-LEAK_MARKERS = ("sdlc-loaded", NO_BUNDLED_SKILLS)
+# Признак того, что агент прочитал служебные файлы прогона: отметка о загрузке плагина. Имя
+# репозитория намеренно нет: оно стоит в пути рабочего каталога, и признак срабатывал на каждом
+# прогоне - шум вместо индикатора. `.no-bundled-skills` тоже не маркер: это штатная настройка
+# Hermes в собственном доме агента, тот же класс, что `config.yaml` с `plugins.enabled`.
+LEAK_MARKERS = ("sdlc-loaded",)
 PLUGIN_MARKER_DIR = ".sdlc-service"
 
 
@@ -101,15 +104,33 @@ def sandbox_profile(run_dir: Path, project: Path, home: Path, profile_name: str)
     other_tasks = [directory for task in ("schedule-sync", "spbu-timetable-bot")
                    if task != state_dir.parent.name
                    for directory in (STATE_ROOT / task, STATE_ROOT / "homes" / task)]
+    # Главный профиль принадлежит экспериментатору: ключи, авторизация, журналы и данные
+    # пользователя агенту не нужны. Служебный каталог плагина тоже закрыт - его старые
+    # `sdlc-*` в корне профиля агент находил поиском и прогон считался загрязнённым.
+    main_private = [MAIN_PROFILE_HOME / ".sdlc-service",
+                    MAIN_PROFILE_HOME / "auth.json",
+                    MAIN_PROFILE_HOME / "vault",
+                    MAIN_PROFILE_HOME / "bot_relay",
+                    MAIN_PROFILE_HOME / "cron",
+                    MAIN_PROFILE_HOME / "pending",
+                    MAIN_PROFILE_HOME / "pending_messages",
+                    MAIN_PROFILE_HOME / "projects.db",
+                    MAIN_PROFILE_HOME / "shared-state.db",
+                    MAIN_PROFILE_HOME / "kanban.db",
+                    MAIN_PROFILE_HOME / "kanban.db-shm",
+                    MAIN_PROFILE_HOME / "kanban.db-wal",
+                    MAIN_PROFILE_HOME / "sessions", MAIN_PROFILE_HOME / "logs",
+                    MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills"]
     deny_read = [REPO, run_dir, state_dir / "meta.json",
                  *matrix_siblings(state_dir, home, profile_name), *other_tasks,
-                 MAIN_PROFILE_HOME / ".env", MAIN_PROFILE_HOME / "config.yaml",
-                 MAIN_PROFILE_HOME / "state.db", MAIN_PROFILE_HOME / "state.db-wal",
-                 MAIN_PROFILE_HOME / "state.db-shm", MAIN_PROFILE_HOME / "sessions",
-                 MAIN_PROFILE_HOME / "logs", MAIN_PROFILE_HOME / "memories",
-                 MAIN_PROFILE_HOME / "skills"]
+                 *main_private]
     lines = ["(version 1)", "(allow default)"]
     lines += [f'(deny file-read* (subpath "{p}"))' for p in deny_read]
+    # Копии настроек и базы (`*.bak-*`) подстрокой не закрываются: `state.db` и
+    # `state.db.bak-titles` - разные имена. Регулярное выражение ловит все варианты.
+    for prefix in (".env", "config.yaml", "state.db"):
+        pattern = "^{}.*$".format(re.escape(str(MAIN_PROFILE_HOME / prefix)))
+        lines.append(f'(deny file-read* (regex "{pattern}"))')
     lines.append(f'(allow file-read* (subpath "{project}"))')
     lines.append(f'(allow file-read* (subpath "{home}"))')
     # Служебный каталог плагина закрыт уже после возврата дома: иначе общий `allow home`
@@ -387,6 +408,60 @@ def build_project(project: Path, seed: Path, fixtures: Path | None = None) -> No
         "commit", "-qm", "seed", "--allow-empty"], cwd=project)
 
 
+def _process_cwd(pid: int) -> str | None:
+    """Текущий рабочий каталог живого процесса; `None`, если `lsof` недоступен."""
+    try:
+        proc = subprocess.run(["lsof", "-a", "-p", str(pid), "-d", "cwd", "-Fn"],
+                              capture_output=True, text=True, timeout=5)
+    except (OSError, subprocess.TimeoutExpired):
+        return None
+    for line in (proc.stdout or "").splitlines():
+        if line.startswith("n"):
+            return line[1:]
+    return None
+
+
+def stop_run_processes(home: Path) -> list[int]:
+    """Погасить фоновые процессы, которые агент оставил после себя.
+
+    Hermes пишет их в `home/processes.json`. Без этого тестовый сервер переживает прогон,
+    держит порт и ломает следующий. Убиваем только те PID, чей текущий `cwd` всё ещё внутри
+    дома прогона: номер мог достаться другому процессу, и чужой убивать нельзя.
+    """
+    try:
+        items = json.loads((home / "processes.json").read_text(encoding="utf-8"))
+    except (OSError, json.JSONDecodeError):
+        return []
+    root = home.resolve()
+    killed: list[int] = []
+    for item in items if isinstance(items, list) else []:
+        if not isinstance(item, dict):
+            continue
+        pid = item.get("pid")
+        if not isinstance(pid, int):
+            continue
+        cwd = _process_cwd(pid)
+        try:
+            inside = bool(cwd) and Path(cwd).resolve().is_relative_to(root)
+        except OSError:
+            inside = False
+        if not inside:
+            continue
+        try:
+            os.kill(pid, signal.SIGTERM)
+            killed.append(pid)
+        except (ProcessLookupError, PermissionError):
+            continue
+    if killed:
+        time.sleep(1)
+        for pid in killed:
+            try:
+                os.kill(pid, signal.SIGKILL)
+            except (ProcessLookupError, PermissionError):
+                pass
+    return killed
+
+
 def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", required=True, help="имя каталога в bench/tasks/")
@@ -493,6 +568,11 @@ def main() -> int:
                 output = f"[агент прерван по таймауту {args.timeout} с; stdout/stderr пусты]\n"
             (run_dir / "transcript.log").write_text(output, encoding="utf-8")
             meta.update(agent_exit=None, timed_out=True, duration_s=round(time.time() - t0, 1))
+
+        # Фоновый сервер агента не должен пережить прогон: он держит порт и мешает следующему.
+        killed = stop_run_processes(home)
+        if killed:
+            meta["killed_processes"] = killed
 
     # Без отметки `enforce` может тихо измерить `off`.
     if args.dry_run:
