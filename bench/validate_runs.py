@@ -330,14 +330,20 @@ def main(argv: list[str] | None = None) -> int:
             pairs[(task, entry["arm"])].append(entry)
             rows.append(validate_run(entry, args.profile, expectations))
 
-    series_problems = [
-        f"{task}/{arm}: {len(entries)} прогонов, ожидалось {args.expected_per_arm}"
-        for (task, arm), entries in pairs.items()
-        if len(entries) != args.expected_per_arm
-    ]
+    # Полнота - это не только количество: повторы обязаны быть ровно 1..N. Иначе серия
+    # из десяти прогонов с номерами 11..20 считалась бы готовой, хотя это другие повторы.
+    expected_repeats = set(range(1, args.expected_per_arm + 1))
+    series_problems = []
+    for (task, arm), entries in pairs.items():
+        actual_repeats = {entry["repeat"] for entry in entries}
+        if len(entries) != args.expected_per_arm or actual_repeats != expected_repeats:
+            series_problems.append(
+                f"{task}/{arm}: {len(entries)} прогонов, повторы "
+                f"{sorted(actual_repeats)}, ожидалось 1..{args.expected_per_arm}")
     complete = not series_problems
     completeness = {
         "expected_per_arm": args.expected_per_arm,
+        "expected_repeats": sorted(expected_repeats),
         "total_pairs": len(pairs),
         "complete_pairs": len(pairs) - len(series_problems),
         "complete": complete,

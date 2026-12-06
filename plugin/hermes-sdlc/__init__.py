@@ -29,6 +29,7 @@ from .sdlc_stage import DESIGN, DESIGN_FILE, VERIFY, detect_stage
 VERSION = "0.3.0"
 MARKER = "sdlc-loaded.json"
 LOG = "sdlc-log.jsonl"
+MARKER_DIR = ".sdlc-service"
 MODES = ("off", "advisory", "enforce")
 MAX_VERIFY_NUDGES = 3  # ядро тоже ограничивает продолжения (hermes_cli/plugins.py:1915-1940)
 VERIFY_NUDGE_MESSAGE = ("Проверка ещё не пройдена: продолжите работу, пока все файлы "
@@ -66,15 +67,39 @@ def _home() -> Path:
     return Path(os.environ.get("HERMES_HOME") or os.path.expanduser("~/.hermes"))
 
 
+def _service() -> Path:
+    """Служебный каталог плагина, закрытый агенту на чтение.
+
+    Отметка и журнал не должны попадаться агенту при поиске по дому: иначе прогон
+    считается загрязнённым, хотя это файлы самого плагина, а не ответы судьи.
+    """
+    return _home() / MARKER_DIR
+
+
+def _service_write(name: str, text: str, append: bool = False) -> None:
+    """Записать файл в служебный каталог, создав его только при необходимости.
+
+    `mkdir(parents=True, exist_ok=True)` поверх существующего каталога делает `stat`, а
+    каталог закрыт агенту на чтение: под `sandbox-exec` это `PermissionError`, и запись
+    молча терялась. Поэтому сначала пробуем открыть файл и создаём каталог только по
+    `FileNotFoundError`.
+    """
+    path = _service() / name
+    try:
+        handle = path.open("a" if append else "w", encoding="utf-8")
+    except FileNotFoundError:
+        path.parent.mkdir(parents=True, exist_ok=True)
+        handle = path.open("a" if append else "w", encoding="utf-8")
+    with handle:
+        handle.write(text)
+
+
 def _log(event: str, **fields: Any) -> None:
     """Одна строка журнала. Ошибка записи не должна ломать ход агента."""
     try:
-        path = _home() / LOG
-        path.parent.mkdir(parents=True, exist_ok=True)
         record = {"ts": round(time.time(), 3), "event": event}
         record.update({key: value for key, value in fields.items() if value not in (None, "")})
-        with path.open("a", encoding="utf-8") as handle:
-            handle.write(json.dumps(record, ensure_ascii=False, default=str) + "\n")
+        _service_write(LOG, json.dumps(record, ensure_ascii=False, default=str) + "\n", append=True)
     except Exception:  # noqa: BLE001 - журнал не роняет ход
         pass
 
@@ -107,8 +132,7 @@ def _tool_cwd(task_id: Any) -> Path:
 def _write_marker(mode: str) -> None:
     """Отметка о загрузке: по ней стенд отличает прогон с плагином от пустой базы."""
     try:
-        (_home() / MARKER).write_text(
-            json.dumps({"mode": mode, "version": VERSION}, ensure_ascii=False), encoding="utf-8")
+        _service_write(MARKER, json.dumps({"mode": mode, "version": VERSION}, ensure_ascii=False))
     except OSError:
         pass
 

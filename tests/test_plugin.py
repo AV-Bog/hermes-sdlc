@@ -53,7 +53,7 @@ class PluginTest(unittest.TestCase):
             sorted(ctx.hooks),
             ["on_session_start", "post_tool_call", "pre_llm_call", "pre_tool_call", "pre_verify"])
         ctx.hooks["on_session_start"](session_id="s1", model="m", platform="cli")
-        marker = json.loads((self.home / plugin.MARKER).read_text(encoding="utf-8"))
+        marker = json.loads((self.home / plugin.MARKER_DIR / plugin.MARKER).read_text(encoding="utf-8"))
         self.assertEqual(marker["mode"], "enforce")
         self.assertEqual(marker["version"], plugin.VERSION)
 
@@ -61,13 +61,13 @@ class PluginTest(unittest.TestCase):
         ctx = self.ctx("off")
         plugin.register(ctx)
         self.assertEqual(ctx.hooks, {})
-        self.assertFalse((self.home / plugin.MARKER).exists())
+        self.assertFalse((self.home / plugin.MARKER_DIR / plugin.MARKER).exists())
 
     def test_unknown_mode_falls_back_to_enforce(self) -> None:
         ctx = self.ctx("strict-ish")
         plugin.register(ctx)
         ctx.hooks["on_session_start"]()
-        marker = json.loads((self.home / plugin.MARKER).read_text(encoding="utf-8"))
+        marker = json.loads((self.home / plugin.MARKER_DIR / plugin.MARKER).read_text(encoding="utf-8"))
         self.assertEqual(marker["mode"], "enforce")
 
     def test_enforce_blocks_code_before_plan(self) -> None:
@@ -102,7 +102,7 @@ class PluginTest(unittest.TestCase):
         plugin.register(ctx)
         self.assertIsNone(ctx.hooks["pre_tool_call"](tool_name="write_file", args={"path": "a.py"}))
         self.assertIsNone(ctx.hooks["pre_tool_call"](tool_name="terminal", args={}))
-        log = (self.home / plugin.LOG).read_text(encoding="utf-8")
+        log = (self.home / plugin.MARKER_DIR / plugin.LOG).read_text(encoding="utf-8")
         self.assertEqual(log.count('"event": "advisory"'), 2)
 
     def test_context_carries_stage_line(self) -> None:
@@ -155,7 +155,7 @@ class PluginTest(unittest.TestCase):
         self.assertIsNone(hook(task_id="main"))
         # Счётчик свой на каждую задачу: субагент получает свой бюджет.
         self.assertEqual(hook(task_id="sub")["action"], "continue")
-        log = (self.home / plugin.LOG).read_text(encoding="utf-8")
+        log = (self.home / plugin.MARKER_DIR / plugin.LOG).read_text(encoding="utf-8")
         self.assertIn('"event": "pre_verify_nudge"', log)
 
     def test_pre_verify_stops_when_verify_reached(self) -> None:
@@ -266,7 +266,7 @@ class PluginTest(unittest.TestCase):
             self.assertTrue(result["message"].strip())
         self.assertIsNone(hook(task_id="main"))       # тот же бюджет "main"
         self.assertEqual(hook(task_id="sub")["action"], "continue")  # свой бюджет
-        log = (self.home / plugin.LOG).read_text(encoding="utf-8")
+        log = (self.home / plugin.MARKER_DIR / plugin.LOG).read_text(encoding="utf-8")
         self.assertIn('"source": "fallback:main"', log)
         self.assertIn('"task_key": "main"', log)
 

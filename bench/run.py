@@ -26,6 +26,7 @@ STATE_ROOT = Path.home() / ".hermes" / "bench"
 MAIN_PROFILE_HOME = Path.home() / ".hermes"
 PROFILES = BENCH / "model-profiles"
 ARMS = ("off", "skill", "advisory", "enforce")
+SERIES_REPEATS = 10
 
 # Скил - единственный источник текста напоминания: в плече `skill` он ставится как есть, плагин
 # берёт из него тело (всё после шапки) и добавляет строку про текущий шаг. Почему - `bench/README.md`.
@@ -37,10 +38,24 @@ SKILL_TOOLS = ("skill_view", "skills_list")  # имена Hermes v0.21.4: при
 # профиля. Имя репозитория в маркерах намеренно нет: оно стоит в пути рабочего каталога, и признак
 # срабатывал на каждом прогоне - шум вместо индикатора.
 LEAK_MARKERS = ("sdlc-loaded", NO_BUNDLED_SKILLS)
+PLUGIN_MARKER_DIR = ".sdlc-service"
 
 
 def sh(cmd: list[str], cwd: Path | None = None, timeout: int | None = None) -> subprocess.CompletedProcess:
     return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout)
+
+
+def as_text(value: bytes | str | None) -> str:
+    """Вывод процесса как текст.
+
+    Даже при `text=True` `TimeoutExpired.stdout` приходит байтами: без декодирования
+    прерванный прогон терял весь вывод и `transcript.log` оставался пустым.
+    """
+    if value is None:
+        return ""
+    if isinstance(value, bytes):
+        return value.decode("utf-8", "replace")
+    return value
 
 
 def load_profile(name: str) -> dict:
@@ -55,18 +70,51 @@ def load_profile(name: str) -> dict:
     return data
 
 
-def sandbox_profile(run_dir: Path, project: Path, home: Path) -> str:
+def matrix_siblings(state_dir: Path, home: Path, profile_name: str) -> list[Path]:
+    """Каталоги всей матрицы, кроме своего: закрыты даже до создания соседа.
+
+    Имена прогонов детерминированы, поэтому профиль не зависит от того, какие соседи уже
+    существуют. Это важно для параллельного запуска: профиль, собранный до старта соседа,
+    всё равно его закрывает.
+    """
+    current = state_dir.name
+    names = [f"{profile_name}-{arm}-{repeat:02d}"
+             for arm in ARMS for repeat in range(1, SERIES_REPEATS + 1)]
+    task_state = state_dir.parent
+    task_homes = home.parent
+    return [directory / name
+            for directory in (task_state, task_homes)
+            for name in names if name != current]
+
+
+def sandbox_profile(run_dir: Path, project: Path, home: Path, profile_name: str) -> str:
     """Профиль песочницы для `sandbox-exec`: агент пишет только в проект и свой дом.
 
     Пути обязаны быть каноничными (resolve), порядок правил важен - почему, в `bench/README.md`.
     Запрет на весь домашний каталог закрывает утечку из §16: агент плеча `off` записал
     `server.py` в `~/`, сообщил об успехе, а судья не нашёл файл в проекте.
     """
-    deny_read = [REPO, run_dir, MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills",
-                 home.parent / "meta.json"]
+    # Соседи закрываются по именам всей матрицы, а не только существующих каталогов:
+    # иначе профиль, собранный до старта параллельного прогона, оставлял бы его открытым.
+    # Сам каталог задачи остаётся читаемым: BSD `mkdir -p` проверяет родителей.
+    state_dir = project.parent
+    other_tasks = [directory for task in ("schedule-sync", "spbu-timetable-bot")
+                   if task != state_dir.parent.name
+                   for directory in (STATE_ROOT / task, STATE_ROOT / "homes" / task)]
+    deny_read = [REPO, run_dir, state_dir / "meta.json",
+                 *matrix_siblings(state_dir, home, profile_name), *other_tasks,
+                 MAIN_PROFILE_HOME / ".env", MAIN_PROFILE_HOME / "config.yaml",
+                 MAIN_PROFILE_HOME / "state.db", MAIN_PROFILE_HOME / "state.db-wal",
+                 MAIN_PROFILE_HOME / "state.db-shm", MAIN_PROFILE_HOME / "sessions",
+                 MAIN_PROFILE_HOME / "logs", MAIN_PROFILE_HOME / "memories",
+                 MAIN_PROFILE_HOME / "skills"]
     lines = ["(version 1)", "(allow default)"]
     lines += [f'(deny file-read* (subpath "{p}"))' for p in deny_read]
     lines.append(f'(allow file-read* (subpath "{project}"))')
+    lines.append(f'(allow file-read* (subpath "{home}"))')
+    # Служебный каталог плагина закрыт уже после возврата дома: иначе общий `allow home`
+    # снова открыл бы его. Плагин пишет туда, но агенту читать нечего.
+    lines.append(f'(deny file-read* (subpath "{home / PLUGIN_MARKER_DIR}"))')
 
     # Сначала закрываем весь дом и репозиторий, затем возвращаем только рабочий дом прогона.
     lines += [f'(deny file-write* (subpath "{p}"))' for p in (Path.home(), REPO)]
@@ -77,10 +125,14 @@ def sandbox_profile(run_dir: Path, project: Path, home: Path) -> str:
     # Плагин, конфиг и ключи принадлежат экспериментатору, а не субъекту прогона.
     lines += [f'(deny file-write* (subpath "{p}"))' for p in (home / "plugins", home / "skills")]
     lines += [f'(deny file-write* (literal "{p}"))' for p in (
-        home / "config.yaml", home / ".env", home.parent / "meta.json",
+        home / "config.yaml", home / ".env",
         run_dir / "verdict.json", run_dir / "transcript.log")]
 
-    # Проект лежит рядом с домом, поэтому разрешение приходит после общего запрета дома.
+    # Проект лежит в отдельном каталоге прогона, поэтому разрешение приходит после общего
+    # запрета записи в домашний каталог. Разрешаем и сам state_dir: BSD `mkdir -p`
+    # проходит по родителям, а state_dir уже существует.
+    lines.append(f'(allow file-write* (subpath "{state_dir}"))')
+    lines.append(f'(deny file-write* (literal "{state_dir / "meta.json"}"))')
     lines.append(f'(allow file-write* (subpath "{project}"))')
     # Hermes при инициализации ставит права на `skills` и `plugins`: `file-write*` включает
     # смену прав, и без этого исключения старт падал. `literal` совпадает с каталогом, не с
@@ -90,8 +142,8 @@ def sandbox_profile(run_dir: Path, project: Path, home: Path) -> str:
 
 
 def read_plugin_marker(home: Path) -> dict | None:
-    """Отметка плагина о загрузке: `$HERMES_HOME/sdlc-loaded.json`. Зачем - в `bench/README.md`."""
-    marker = home / "sdlc-loaded.json"
+    """Отметка плагина о загрузке: `$HERMES_HOME/.sdlc-service/sdlc-loaded.json`."""
+    marker = home / PLUGIN_MARKER_DIR / "sdlc-loaded.json"
     if not marker.exists():
         return None
     try:
@@ -342,12 +394,16 @@ def main() -> int:
     ap.add_argument("--profile", default="deepseek",
                     help="профиль модели из bench/model-profiles/*.json (по умолчанию deepseek)")
     ap.add_argument("--n", type=int, default=1, help="номер повтора")
-    ap.add_argument("--timeout", type=int, default=900, help="предел на прогон агента, с")
+    ap.add_argument("--timeout", type=int, default=3600, help="предел на прогон агента, с")
     ap.add_argument("--dry-run", action="store_true", help="собрать стенд, но агента не запускать")
     ap.add_argument("--no-sandbox", action="store_true", help="без sandbox-exec (только отладка)")
     ap.add_argument("--env-file", type=Path, default=MAIN_PROFILE_HOME / ".env")
     ap.add_argument("--hermes", default=shutil.which("hermes") or "hermes")
     args = ap.parse_args()
+    # Номер повтора входит в имя каталога и в полноту серии. Опечатка `--n 11` создаёт
+    # одиннадцатый прогон, который валидатор не должен принимать за полную серию.
+    if not args.dry_run and not 1 <= args.n <= 10:
+        ap.error("--n для зачётного прогона должно быть от 1 до 10")
     profile = load_profile(args.profile)
 
     task_dir = BENCH / "tasks" / args.task
@@ -368,10 +424,13 @@ def main() -> int:
     run_name = f"{args.profile}-{args.arm}-{args.n:02d}"
     run_dir = (RUNS / args.task / run_name).resolve()
     state_dir = (STATE_ROOT / args.task / run_name).resolve()
-    if run_dir.exists() or state_dir.exists():
+    # Дом вынесен из каталога проекта: иначе поиск файлов на уровень выше показывает агенту
+    # код плагина, журнал и config.yaml. Проект и meta.json остаются в state_dir.
+    home = (STATE_ROOT / "homes" / args.task / run_name).resolve()
+    project = state_dir / "project"
+    if run_dir.exists() or state_dir.exists() or home.exists():
         print(f"прогон уже есть: {run_dir} (удали или возьми другой --n)", file=sys.stderr)
         return 2
-    home, project = state_dir / "home", state_dir / "project"
     run_dir.mkdir(parents=True)
     state_dir.mkdir(parents=True, exist_ok=True)
 
@@ -408,26 +467,31 @@ def main() -> int:
             # Профиль пишется в каталог прогона: он закрыт на чтение, иначе агент читает список
             # своих запретов по именам (в первом прогоне так и было: он сослался на строку профиля).
             sandbox_path = run_dir / "sandbox.sb"
-            sandbox_path.write_text(sandbox_profile(run_dir, project, home), encoding="utf-8")
+            sandbox_path.write_text(
+                sandbox_profile(run_dir, project, home, args.profile), encoding="utf-8")
             cmd = ["sandbox-exec", "-f", str(sandbox_path)] + cmd
             meta["sandbox"] = str(sandbox_path)
         else:
             meta["sandbox_warning"] = "без изоляции: агент может прочитать ответы и meta.json"
 
         env = {**os.environ, "HERMES_HOME": str(home), "TERM": "dumb",
-               "PYTHONDONTWRITEBYTECODE": "1"}
+               "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
         env.pop("HERMES_PROFILE", None)
         t0 = time.time()
         try:
             proc = subprocess.run(cmd, cwd=str(project), env=env, capture_output=True,
                                   text=True, timeout=args.timeout)
             (run_dir / "transcript.log").write_text(
-                (proc.stdout or "") + ("\n---- STDERR ----\n" + proc.stderr if proc.stderr else ""),
+                as_text(proc.stdout) + ("\n---- STDERR ----\n" + as_text(proc.stderr)
+                                        if proc.stderr else ""),
                 encoding="utf-8")
             meta.update(agent_exit=proc.returncode, duration_s=round(time.time() - t0, 1))
         except subprocess.TimeoutExpired as exc:
-            (run_dir / "transcript.log").write_text(
-                exc.stdout if isinstance(exc.stdout, str) else "", encoding="utf-8")
+            output = as_text(exc.stdout) + ("\n---- STDERR ----\n" + as_text(exc.stderr)
+                                            if exc.stderr else "")
+            if not output.strip():
+                output = f"[агент прерван по таймауту {args.timeout} с; stdout/stderr пусты]\n"
+            (run_dir / "transcript.log").write_text(output, encoding="utf-8")
             meta.update(agent_exit=None, timed_out=True, duration_s=round(time.time() - t0, 1))
 
     # Без отметки `enforce` может тихо измерить `off`.
@@ -450,6 +514,10 @@ def main() -> int:
             meta["valid"], meta["invalid_reason"] = False, (
                 f"агент завершился с кодом {meta.get('agent_exit')}, прогона нет: "
                 f"смотреть transcript.log")
+        if meta.get("leaks") and meta.get("valid") is not False:
+            meta["valid"] = False
+            meta["invalid_reason"] = (
+                f"leaks={meta['leaks']}: агент видел служебные файлы прогона")
 
     verdict = run_dir / "verdict.json"
     # Судья считает ответы, но тоже может зависнуть: без_limits не означает «без таймаута».
