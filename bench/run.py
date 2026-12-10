@@ -292,7 +292,8 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
         target = home / "plugins" / "hermes-sdlc"
         if (plugin_src / "plugin.yaml").is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
-            shutil.copytree(plugin_src, target, dirs_exist_ok=True)
+            shutil.copytree(plugin_src, target, dirs_exist_ok=True,
+                            ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
             notes["plugin_installed"] = True
         else:
             notes["plugin_warning"] = f"плагина ещё нет (нет {plugin_src / 'plugin.yaml'}) - плечо {arm} не на что опирать"

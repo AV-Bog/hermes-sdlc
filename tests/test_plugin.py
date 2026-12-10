@@ -105,6 +105,29 @@ class PluginTest(unittest.TestCase):
         log = (self.home / plugin.MARKER_DIR / plugin.LOG).read_text(encoding="utf-8")
         self.assertEqual(log.count('"event": "advisory"'), 2)
 
+    def test_service_dir_closed_in_every_mode(self) -> None:
+        """Служебный каталог закрыт и в advisory: иначе агент читает отметку и лог стенда."""
+        service = str(self.home / plugin.MARKER_DIR / plugin.MARKER)
+        for mode in ("advisory", "enforce"):
+            with self.subTest(mode=mode):
+                ctx = self.ctx(mode)
+                plugin.register(ctx)
+                for tool, args in (
+                        ("read_file", {"path": service}),
+                        ("search_files", {"path": str(self.home / plugin.MARKER_DIR)}),
+                        ("terminal", {"command": f"cat {service}"}),
+                        ("read_file", {"path": [service]})):
+                    result = ctx.hooks["pre_tool_call"](tool_name=tool, args=args)
+                    self.assertEqual(result["action"], "block")
+                    self.assertIn("закрыт", result["message"])
+
+    def test_plugin_source_is_not_the_service_dir(self) -> None:
+        """Код плагина в доме читать можно: это не служебные файлы стенда."""
+        ctx = self.ctx("advisory")
+        plugin.register(ctx)
+        source = str(self.home / "plugins" / "hermes-sdlc" / "__init__.py")
+        self.assertIsNone(ctx.hooks["pre_tool_call"](tool_name="read_file", args={"path": source}))
+
     def test_context_carries_stage_line(self) -> None:
         ctx = self.ctx("enforce")
         plugin.register(ctx)
