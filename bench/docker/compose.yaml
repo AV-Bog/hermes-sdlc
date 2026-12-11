@@ -1,0 +1,59 @@
+name: hermes-bench
+
+services:
+  proxy:
+    image: ubuntu/squid:6.10-24.10_edge
+    restart: unless-stopped
+    volumes:
+      - ./proxy/squid.conf:/etc/squid/squid.conf:ro
+    networks:
+      - bench_internal
+      - egress
+    healthcheck:
+      test: ["CMD-SHELL", "squidclient -h 127.0.0.1 -p 3128 mgr:info >/dev/null 2>&1 || nc -z 127.0.0.1 3128"]
+      interval: 5s
+      timeout: 3s
+      retries: 10
+
+  runner:
+    build:
+      context: ../..
+      dockerfile: bench/docker/Dockerfile
+      args:
+        # Перед финалом зафиксировать версию/коммит hermes.
+        HERMES_PIP_SPEC: "hermes-agent"
+    depends_on:
+      proxy:
+        condition: service_healthy
+    networks:
+      - bench_internal
+    cap_drop:
+      - ALL
+    security_opt:
+      - no-new-privileges:true
+    environment:
+      HTTPS_PROXY: http://proxy:3128
+      HTTP_PROXY: http://proxy:3128
+      NO_PROXY: localhost,127.0.0.1,::1,proxy
+      ALL_PROXY: ""
+      BENCH_RUNS_DIR: /runs
+      BENCH_STATE_ROOT: /state
+      BENCH_CHECK_NO_ROUTE: "1"
+      DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek.env
+      # контейнерный режим: оркестратор root, агент/app — непривилегированные
+    volumes:
+      - ../..:/repo:ro
+      - ../runs:/runs
+      - bench_state:/state
+      - ./secrets/deepseek.env:/run/secrets/deepseek.env:ro
+    working_dir: /repo
+    # По умолчанию один прогон не запускаем; команду передаёт series.py / оператор.
+    command: ["python3", "--version"]
+
+networks:
+  bench_internal:
+    internal: true
+  egress: {}
+
+volumes:
+  bench_state:
