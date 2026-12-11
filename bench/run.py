@@ -120,7 +120,12 @@ def sandbox_profile(run_dir: Path, project: Path, home: Path, profile_name: str)
                     MAIN_PROFILE_HOME / "kanban.db-shm",
                     MAIN_PROFILE_HOME / "kanban.db-wal",
                     MAIN_PROFILE_HOME / "sessions", MAIN_PROFILE_HOME / "logs",
-                    MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills"]
+                    MAIN_PROFILE_HOME / "memories", MAIN_PROFILE_HOME / "skills",
+                    # Старые заметки, кеш и резервные копии главного профиля тоже содержат
+                    # имя служебной отметки, и поиск по дому находил их (прогон enforce-09).
+                    MAIN_PROFILE_HOME / "composer-pastes",
+                    MAIN_PROFILE_HOME / "cache",
+                    MAIN_PROFILE_HOME / ".curator_backups"]
     deny_read = [REPO, run_dir, state_dir / "meta.json",
                  *matrix_siblings(state_dir, home, profile_name), *other_tasks,
                  *main_private]

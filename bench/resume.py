@@ -6,6 +6,10 @@
 ячейку, — затем запускает `series.py` в отдельной сессии и пишет pid. Модель для этого не
 нужна: супервизор работает, даже когда кончились лимиты у ассистента.
 
+Отказ провайдера по балансу (`HTTP 402`) попыткой не считается: супервизор проверяет
+`/user/balance` и держит такие ячейки, пока баланс не появится. Иначе за три цикла
+закончились бы попытки, и серия не продолжилась бы после пополнения.
+
 Дома уже зачтённых прогонов удаляются при каждом запуске (100–300 МБ на прогон), а
 `meta.json`, `verdict.json` и `transcript.log` остаются — их хватает для отчёта.
 
@@ -23,6 +27,7 @@ import shutil
 import subprocess
 import sys
 import time
+import urllib.request
 from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
@@ -35,6 +40,50 @@ REPEATS = range(1, 11)
 PID = RUNS / "series-driver.pid"
 LOG = RUNS / "series-driver.log"
 RETRIES = RUNS / ".retries.json"
+BALANCE_URL = "https://api.deepseek.com/user/balance"
+MAIN_ENV = Path.home() / ".hermes" / ".env"
+
+
+def billing_available() -> bool | None:
+    """Есть ли баланс у провайдера: `False` - явный отказ, `None` - проверить не удалось.
+
+    Ключ читается из главного профиля и в вывод не попадает. Если проверить нельзя
+    (нет ключа, сеть), супервизор поступает по-старому: повторяет ячейку и тратит попытку.
+    """
+    try:
+        text = MAIN_ENV.read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return None
+    key = ""
+    for raw in text.splitlines():
+        line = raw.strip()
+        if line.startswith("export "):
+            line = line[7:].lstrip()
+        if line.startswith("DEEPSEEK_API_KEY="):
+            key = line.split("=", 1)[1].strip().strip('"').strip("'")
+            break
+    if not key:
+        return None
+    request = urllib.request.Request(BALANCE_URL, headers={"Authorization": f"Bearer {key}"})
+    try:
+        with urllib.request.urlopen(request, timeout=10) as response:
+            data = json.load(response)
+    except Exception:  # noqa: BLE001 - сеть и разбор ответа не должны ронять супервизор
+        return None
+    if data.get("is_available") is True:
+        return True
+    if data.get("is_available") is False:
+        return False
+    return None
+
+
+def billing_exhausted(task: str, name: str) -> bool:
+    """Последняя попытка упала из-за кончившегося баланса, а не из-за поведения агента."""
+    try:
+        text = (RUNS / task / name / "transcript.log").read_text(encoding="utf-8", errors="replace")
+    except OSError:
+        return False
+    return "Insufficient Balance" in text or "HTTP 402" in text
 
 
 def alive(pid: int) -> bool:
@@ -165,6 +214,9 @@ def main(argv: list[str] | None = None) -> int:
 
     retries = load_retries()
     removed: list[str] = []
+    held: list[str] = []
+    balance: bool | None = None
+    checked = False
     for task in TASKS:
         for name in sorted(run_names(task)):
             meta = STATE_ROOT / task / name / "meta.json"
@@ -180,6 +232,13 @@ def main(argv: list[str] | None = None) -> int:
             used = retries.get(key, 0)
             if used >= args.max_retries:
                 continue
+            if state == "invalid" and billing_exhausted(task, name):
+                if not checked:
+                    balance = billing_available()
+                    checked = True
+                if balance is False:
+                    held.append(key)
+                    continue
             retries[key] = used + 1
             if not args.dry_run:
                 remove(task, name)
@@ -188,12 +247,20 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         for item in removed:
             print(stamp, "будет убрано", item)
+        for item in held:
+            print(stamp, "жду пополнения", item)
         print(stamp, "dry-run, драйвер не запускаю")
         return 0
+    if held:
+        print(stamp, f"баланс провайдера исчерпан: {len(held)} ячеек ждут пополнения, "
+                     f"попытки не тратятся")
     RUNS.mkdir(parents=True, exist_ok=True)
     RETRIES.write_text(json.dumps(retries, ensure_ascii=False, indent=2), encoding="utf-8")
     for item in removed:
         print(stamp, "убрано", item)
+    if not removed:
+        print(stamp, "нечего запускать")
+        return 0
 
     with LOG.open("a", encoding="utf-8") as log:
         log.write(f"\n=== {stamp} supervisor start ===\n")
