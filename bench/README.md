@@ -71,6 +71,13 @@
 `skill` с установленным и неизменным `SKILL.md`, `advisory`/`enforce` с отметкой плагина своего
 `mode`. У `skill` засчитывается прелоад или `skill_reads > 0`; у `off` — `skill_reads == 0`.
 
+Ещё одно условие — хеши стенда: `meta.json.bench_hashes` — хеши фикстур, задачи, судьи, плагина и
+харнесса — должны совпадать с манифестом серии `runs/series-manifest-<profile>.json`. Первый
+настоящий запуск `series.py` создаёт манифест и замораживает стенд: правка фикстуры, задачи,
+судьи, плагина или `run.py` посреди серии прерывает её, а не смешивается с уже собранными
+прогонами. Старые прогоны без хешей стенда переиспользовать нельзя — `series.py` на них
+останавливается, `resume.py` убирает их с учётом попыток. Разбор — [docs/decisions.md §20](../docs/decisions.md#20-m4-стенд-заморожен-манифестом-пилоты-перезапускаются).
+
 Серия полная, когда на каждую пару задача/плечо есть повторы 1..10. Иначе `validate_runs.py`
 возвращает ненулевой код; до завершения 80 прогонов это ожидаемо. Поля `meta.json`, маркер
 плагина и проверки — [docs/bench-operations.md](../docs/bench-operations.md).
@@ -80,6 +87,7 @@
 ```
 bench/
 ├── run.py              # дом, песочница, агент, судья, meta/verdict
+├── bench_hash.py       # хеши стенда в meta.json + манифест серии
 ├── series.py           # матрица 2×4×10, --jobs
 ├── resume.py           # супервизор: остаток, баланс, очистка домов
 ├── validate_runs.py    # полнота и валидность серии
@@ -91,7 +99,7 @@ bench/
 ├── spike/              # спайк M0, результаты в decisions §15
 ├── home-template/      # заготовка HERMES_HOME
 ├── model-profiles/     # deepseek, kimi
-└── runs/               # transcript.log, usage.json, verdict.json
+└── runs/               # transcript.log, usage.json, verdict.json, series-manifest-*.json
 ```
 
 `project/`, `meta.json` и дом прогона лежат вне репозитория: `~/.hermes/bench/...`. Почему и что
@@ -102,6 +110,7 @@ bench/
 | Цель | Команда |
 |---|---|
 | один прогон | `python3 bench/run.py --task <задача> --arm <плечо> --n 1 --profile deepseek` |
+| пилоты (8) | `python3 bench/series.py --profile deepseek --repeats 1 --jobs 4` |
 | вся серия | `python3 bench/series.py --profile deepseek --jobs 4` |
 | продолжить после обрыва | `python3 bench/resume.py` |
 | проверить стенд без модели | `python3 bench/series.py --profile deepseek --repeats 1-2 --dry-run` |
