@@ -15,6 +15,7 @@
 from __future__ import annotations
 
 import hashlib
+import os
 import json
 import platform
 import subprocess
@@ -25,7 +26,7 @@ from typing import Any
 
 BENCH = Path(__file__).resolve().parent
 REPO = BENCH.parent
-RUNS = BENCH / "runs"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 SCHEMA = 1
 HASH_FIELDS = ("fixture_sha256", "task_sha256", "grader_sha256",

@@ -22,10 +22,10 @@ from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
 REPO = BENCH.parent
-RUNS = BENCH / "runs"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
 FIXTURES = BENCH / "fixtures"
-STATE_ROOT = Path.home() / ".hermes" / "bench"
-MAIN_PROFILE_HOME = Path.home() / ".hermes"
+STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes" / "bench")))
+MAIN_PROFILE_HOME = Path(os.environ.get("HERMES_HOME_REAL", str(Path.home() / ".hermes")))
 PROFILES = BENCH / "model-profiles"
 ARMS = ("off", "skill", "advisory", "enforce")
 SERIES_REPEATS = 10
@@ -314,7 +314,14 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
         os.chmod(home / ".env", 0o600)
         notes["env_copied"] = True
     else:
-        notes["env_warning"] = f"нет {env_file}: прогон упадёт без ключей"
+        api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+        if api_key:
+            (home / ".env").write_text(f"DEEPSEEK_API_KEY={api_key}\n", encoding="utf-8")
+            os.chmod(home / ".env", 0o600)
+            notes["env_copied"] = True
+            notes["env_source"] = "DEEPSEEK_API_KEY"
+        else:
+            notes["env_warning"] = f"нет {env_file}: прогон упадёт без ключей"
 
     if arm == "skill":
         notes["skill_sha256"] = install_skill(home)
@@ -512,6 +519,8 @@ def main() -> int:
     ap.add_argument("--agent-user", default="", help="пользователь для запуска hermes (контейнер, через setpriv)")
     ap.add_argument("--grader-app-user", default="", help="пользователь для запуска кода агента из grader (BENCH_APP_USER)")
     ap.add_argument("--grader-app-group", default="", help="группа для запуска кода агента из grader (BENCH_APP_GROUP)")
+    ap.add_argument("--grader-user", default="", help="пользователь для запуска grader (контейнер, через setpriv)")
+    ap.add_argument("--grader", type=Path, default=None, help="путь к grader.py (по умолчанию bench/tasks/<task>/grader.py)")
     ap.add_argument("--env-file", type=Path, default=MAIN_PROFILE_HOME / ".env")
     ap.add_argument("--hermes", default=shutil.which("hermes") or "hermes")
     args = ap.parse_args()
@@ -522,11 +531,16 @@ def main() -> int:
     profile = load_profile(args.profile)
 
     task_dir = BENCH / "tasks" / args.task
+    grader_path = (args.grader.resolve() if args.grader else (task_dir / "grader.py"))
+    if not grader_path.is_file() and args.grader is None:
+        container_grader = Path("/opt/graders") / args.task / "grader.py"
+        if container_grader.is_file():
+            grader_path = container_grader
     if not (task_dir / "TASK.md").is_file():
         print(f"нет задачи: {task_dir / 'TASK.md'}", file=sys.stderr)
         return 2
-    if not (task_dir / "grader.py").is_file():
-        print(f"нет grader.py в {task_dir}", file=sys.stderr)
+    if not grader_path.is_file():
+        print(f"нет grader.py: {grader_path}", file=sys.stderr)
         return 2
     if args.arm in ("skill", "advisory", "enforce") and not SKILL_SRC.is_file():
         print(f"нет скила с текстом напоминания: {SKILL_SRC}", file=sys.stderr)
@@ -597,6 +611,8 @@ def main() -> int:
         meta["agent_user"] = args.agent_user
     if args.grader_app_user:
         meta["grader_app_user"] = args.grader_app_user
+    if args.grader_user:
+        meta["grader_user"] = args.grader_user
 
     if args.dry_run:
         meta["agent"] = "skipped (dry-run)"
@@ -703,9 +719,10 @@ def main() -> int:
         if args.grader_app_group:
             grader_env["BENCH_APP_GROUP"] = args.grader_app_group
 
+    grader_cmd = wrap_user([sys.executable, str(grader_path), "--project", str(grader_project),
+                            "--out", str(verdict)], args.grader_user)
     try:
-        g = sh([sys.executable, str(task_dir / "grader.py"), "--project", str(grader_project),
-                "--out", str(verdict)], timeout=args.timeout, env=grader_env)
+        g = sh(grader_cmd, timeout=args.timeout, env=grader_env)
     except subprocess.TimeoutExpired as exc:
         g = None
         meta["grader_exit"] = 124

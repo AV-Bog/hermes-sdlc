@@ -37,8 +37,8 @@ from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
 REPO = BENCH.parent
-RUNS = BENCH / "runs"
-STATE_ROOT = Path.home() / ".hermes" / "bench"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
+STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes" / "bench")))
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 REPEATS = range(1, 11)
@@ -53,24 +53,31 @@ if str(BENCH) not in sys.path:
 from bench_hash import bench_hash_problems, resolve_expected  # noqa: E402
 
 
-def billing_available() -> bool | None:
-    """Есть ли баланс у провайдера: `False` - явный отказ, `None` - проверить не удалось.
-
-    Ключ читается из главного профиля и в вывод не попадает. Если проверить нельзя
-    (нет ключа, сеть), супервизор поступает по-старому: повторяет ячейку и тратит попытку.
-    """
+def _read_api_key() -> str:
+    key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if key:
+        return key
+    env_file = Path(os.environ.get("BENCH_ENV_FILE", str(MAIN_ENV)))
     try:
-        text = MAIN_ENV.read_text(encoding="utf-8", errors="replace")
+        text = env_file.read_text(encoding="utf-8", errors="replace")
     except OSError:
-        return None
-    key = ""
+        return ""
     for raw in text.splitlines():
         line = raw.strip()
         if line.startswith("export "):
             line = line[7:].lstrip()
         if line.startswith("DEEPSEEK_API_KEY="):
-            key = line.split("=", 1)[1].strip().strip('"').strip("'")
-            break
+            return line.split("=", 1)[1].strip().strip('"').strip("'")
+    return ""
+
+
+def billing_available() -> bool | None:
+    """Есть ли баланс у провайдера: `False` - явный отказ, `None` - проверить не удалось.
+
+    Ключ читается из env/секрета и в вывод не попадает. Если проверить нельзя
+    (нет ключа, сеть), супервизор поступает по-старому: повторяет ячейку и тратит попытку.
+    """
+    key = _read_api_key()
     if not key:
         return None
     request = urllib.request.Request(BALANCE_URL, headers={"Authorization": f"Bearer {key}"})

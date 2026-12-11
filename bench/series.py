@@ -16,6 +16,7 @@
 from __future__ import annotations
 
 import argparse
+import os
 import json
 import subprocess
 import sys
@@ -25,8 +26,8 @@ from pathlib import Path
 
 BENCH = Path(__file__).resolve().parent
 REPO = BENCH.parent
-RUNS = BENCH / "runs"
-STATE_ROOT = Path.home() / ".hermes" / "bench"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
+STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes" / "bench")))
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 PRINT_LOCK = threading.Lock()
@@ -87,7 +88,7 @@ def existing(task: str, run_name: str, expected: dict | None = None) -> tuple[bo
 
 def launch(task: str, arm: str, repeat: int, profile: str, timeout: int,
            isolation: str = "auto", agent_user: str = "", grader_app_user: str = "",
-           grader_app_group: str = "") -> tuple[str, int]:
+           grader_app_group: str = "", grader_user: str = "") -> tuple[str, int]:
     run_name = f"{profile}-{arm}-{repeat:02d}"
     log_dir = RUNS / "series"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -102,6 +103,8 @@ def launch(task: str, arm: str, repeat: int, profile: str, timeout: int,
         cmd += ["--grader-app-user", grader_app_user]
     if grader_app_group:
         cmd += ["--grader-app-group", grader_app_group]
+    if grader_user:
+        cmd += ["--grader-user", grader_user]
     with log_path.open("w", encoding="utf-8") as log:
         log.write("$ " + " ".join(cmd) + "\n\n")
         log.flush()
@@ -122,6 +125,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--agent-user", default="")
     ap.add_argument("--grader-app-user", default="")
     ap.add_argument("--grader-app-group", default="")
+    ap.add_argument("--grader-user", default="")
     ap.add_argument("--dry-run", action="store_true", help="только показать план")
     args = ap.parse_args(argv)
 
@@ -182,7 +186,7 @@ def main(argv: list[str] | None = None) -> int:
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(launch, task, arm, repeat, args.profile, args.timeout,
                                args.isolation, args.agent_user, args.grader_app_user,
-                               args.grader_app_group):
+                               args.grader_app_group, args.grader_user):
                    (task, arm, repeat) for task, arm, repeat in missing}
         for future in as_completed(futures):
             task, arm, repeat = futures[future]
