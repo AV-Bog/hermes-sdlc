@@ -10,10 +10,10 @@ services:
       - bench_internal
       - egress
     healthcheck:
-      test: ["CMD-SHELL", "squidclient -h 127.0.0.1 -p 3128 mgr:info >/dev/null 2>&1 || nc -z 127.0.0.1 3128"]
+      test: ["CMD-SHELL", "bash -c 'exec 3<>/dev/tcp/127.0.0.1/3128' 2>/dev/null || exit 1"]
       interval: 5s
       timeout: 3s
-      retries: 10
+      retries: 20
 
   runner:
     build:
@@ -24,7 +24,7 @@ services:
         HERMES_PIP_SPEC: "hermes-agent"
     depends_on:
       proxy:
-        condition: service_healthy
+        condition: service_started
     networks:
       - bench_internal
     # cap_drop: ALL ломает entrypoint/setpriv (нужны CHOWN/SETUID/SETGID/DAC_OVERRIDE).
