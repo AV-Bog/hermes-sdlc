@@ -35,7 +35,9 @@ SERIES_REPEATS = 10
 SKILL_SRC = REPO / "plugin" / "hermes-sdlc" / "SKILL.md"
 SKILL_NAME = "sdlc-stages"
 NO_BUNDLED_SKILLS = ".no-bundled-skills"
-SKILL_TOOLS = ("skill_view", "skills_list")  # имена Hermes v0.21.4: при обновлении сверить
+# Только фактическое чтение скила. `skills_list` — перечисление, его отсутствие/наличие
+# не означает, что лечение применено: в off-плече перечислять нечего, и это не утечка.
+SKILL_READ_TOOLS = ("skill_view",)  # имена Hermes v0.21.4: при обновлении сверить
 # Признак того, что агент прочитал служебные файлы прогона: отметка о загрузке плагина. Имя
 # репозитория намеренно нет: оно стоит в пути рабочего каталога, и признак срабатывал на каждом
 # прогоне - шум вместо индикатора. `.no-bundled-skills` тоже не маркер: это штатная настройка
@@ -230,7 +232,8 @@ def verify_arm(arm: str, home: Path, skill_sha256: str | None) -> tuple[dict | N
     return loaded, None
 
 
-def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: dict) -> dict:
+def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: dict,
+               project: Path) -> dict:
     home.mkdir(parents=True, exist_ok=True)
     tmpl = (BENCH / "home-template" / "config.yaml.tmpl").read_text(encoding="utf-8")
     enabled = "[]" if arm in ("off", "skill") else "[hermes-sdlc]"
@@ -248,13 +251,15 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
     model = profile["model"]
     config = (tmpl.replace("__PLUGIN_ENABLED__", enabled)
                   .replace("__PLUGIN_MODE__", arm)
+                  .replace("__PROJECT_DIR__", str(project))
                   .replace("__MODEL_DEFAULT__", model["default"])
                   .replace("__MODEL_PROVIDER__", model["provider"])
                   .replace("__MODEL_BASE_URL__", model["base_url"])
                   .replace("__MODEL_API_MODE__", model["api_mode"])
                   .replace("__DELEGATION_MODEL__", model["default"])
                   .replace("__DELEGATION_PROVIDER__", model["provider"]))
-    if "__MODEL_" in config or "__PLUGIN_" in config or "__DELEGATION_" in config:
+    if "__MODEL_" in config or "__PLUGIN_" in config or "__DELEGATION_" in config \
+            or "__PROJECT_DIR__" in config:
         raise RuntimeError("в шаблоне дома остались незаполненные плейсхолдеры")
     (home / "config.yaml").write_text(config, encoding="utf-8")
 
@@ -307,8 +312,10 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
 
 
 def count_skill_reads(home: Path) -> int | None:
-    """Сколько раз агент открывал скилы. None - базы нет, факт неизвестен, а не «ноль».
+    """Сколько раз агент фактически открывал скил (`skill_view`). None - базы нет.
 
+    `skills_list` не считается: это перечисление каталога, а не чтение лечения. В off-плече
+    перечислять нечего, поэтому вызов `skills_list` там - не утечка и не повод браковать прогон.
     Считаются вызовы внутри `tool_calls`: один вызов даёт две строки, и COUNT по строкам
     давал удвоенное число.
     """
@@ -333,7 +340,7 @@ def count_skill_reads(home: Path) -> int | None:
             continue
         for item in items if isinstance(items, list) else []:
             name = (item.get("function") or {}).get("name") if isinstance(item, dict) else None
-            if name in SKILL_TOOLS:
+            if name in SKILL_READ_TOOLS:
                 calls += 1
     return calls
 
@@ -516,7 +523,8 @@ def main() -> int:
     state_dir.mkdir(parents=True, exist_ok=True)
 
     prompt = (task_dir / "TASK.md").read_text(encoding="utf-8")
-    notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc", profile)
+    notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc",
+                       profile, project)
     build_project(project, task_dir / "seed", FIXTURES)
 
     meta: dict = {
@@ -537,6 +545,12 @@ def main() -> int:
     }
 
     cmd = [args.hermes, "-z", prompt, "--in", str(project), "--usage-file", str(run_dir / "usage.json")]
+    # Плечо skill лечится текстом скила. В one-shot режиме Hermes советует не грузить
+    # процессные скилы, поэтому discovery давал skill_reads=0 у части прогонов и лечения
+    # фактически не было. --skills кладёт SKILL.md в контекст принудительно.
+    if args.arm == "skill":
+        cmd += ["--skills", SKILL_NAME]
+    meta["skill_preloaded"] = args.arm == "skill"
     meta["command"] = " ".join(cmd[:2] + ["<TASK.md>"] + cmd[3:])
 
     sandboxed = not args.no_sandbox and platform.system() == "Darwin"
@@ -558,7 +572,8 @@ def main() -> int:
         env = {**os.environ, "HERMES_HOME": str(home), "TERM": "dumb",
                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
         env.pop("HERMES_PROFILE", None)
-        t0 = time.time()
+        t0 = time.monotonic()
+        wall0 = time.time()
         try:
             proc = subprocess.run(cmd, cwd=str(project), env=env, capture_output=True,
                                   text=True, timeout=args.timeout)
@@ -566,14 +581,17 @@ def main() -> int:
                 as_text(proc.stdout) + ("\n---- STDERR ----\n" + as_text(proc.stderr)
                                         if proc.stderr else ""),
                 encoding="utf-8")
-            meta.update(agent_exit=proc.returncode, duration_s=round(time.time() - t0, 1))
+            meta.update(agent_exit=proc.returncode, duration_s=round(time.monotonic() - t0, 1),
+                        wall_s=round(time.time() - wall0, 1))
         except subprocess.TimeoutExpired as exc:
             output = as_text(exc.stdout) + ("\n---- STDERR ----\n" + as_text(exc.stderr)
                                             if exc.stderr else "")
             if not output.strip():
                 output = f"[агент прерван по таймауту {args.timeout} с; stdout/stderr пусты]\n"
             (run_dir / "transcript.log").write_text(output, encoding="utf-8")
-            meta.update(agent_exit=None, timed_out=True, duration_s=round(time.time() - t0, 1))
+            meta.update(agent_exit=None, timed_out=True,
+                        duration_s=round(time.monotonic() - t0, 1),
+                        wall_s=round(time.time() - wall0, 1))
 
         # Фоновый сервер агента не должен пережить прогон: он держит порт и мешает следующему.
         killed = stop_run_processes(home)

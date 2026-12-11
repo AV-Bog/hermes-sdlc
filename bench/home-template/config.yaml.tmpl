@@ -19,7 +19,9 @@ agent:
 
 terminal:
   backend: local
-  cwd: .
+  # Абсолютный путь, а не ".", иначе profile-scope Hermes подставляет $HOME и агент
+  # стартует не в проекте (проверено: resolve_agent_cwd() = /Users/<user>).
+  cwd: __PROJECT_DIR__
   timeout: 120
 
 tool_loop_guardrails:

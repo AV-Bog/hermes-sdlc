@@ -192,8 +192,14 @@ def check_meta(meta: dict, arm: str, repeat: int, task: str, profile: str,
 
     if "skill_reads" in meta:
         reads = meta["skill_reads"]
-        if arm == "skill" and not (is_number(reads) and reads > 0):
-            problems.append(f"skill_reads={reads!r} в плече skill (ожидается > 0)")
+        # Плечо skill теперь лечится принудительным прелоадом (--skills): агент может ни разу
+        # не вызвать skill_view, но текст скила уже в контексте. Засчитываем preload или чтение.
+        if arm == "skill":
+            preloaded = meta.get("skill_preloaded") is True
+            if not preloaded and not (is_number(reads) and reads > 0):
+                problems.append(
+                    f"skill не применён: skill_preloaded={meta.get('skill_preloaded')!r}, "
+                    f"skill_reads={reads!r} (ожидается прелоад или > 0)")
         elif arm == "off" and not (is_number(reads) and reads == 0):
             problems.append(f"skill_reads={reads!r} в плече off (ожидается 0)")
 

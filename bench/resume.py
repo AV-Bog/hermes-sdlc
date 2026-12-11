@@ -7,8 +7,9 @@
 нужна: супервизор работает, даже когда кончились лимиты у ассистента.
 
 Отказ провайдера по балансу (`HTTP 402`) попыткой не считается: супервизор проверяет
-`/user/balance` и держит такие ячейки, пока баланс не появится. Иначе за три цикла
-закончились бы попытки, и серия не продолжилась бы после пополнения.
+`/user/balance` до любых удалений и, если баланса нет, держит все неполные ячейки — и
+невалидные, и ещё не созданные, — не тратя попытки. Иначе за три цикла закончились бы
+попытки, а пустая матрица не стартовала бы вовсе.
 
 Дома уже зачтённых прогонов удаляются при каждом запуске (100–300 МБ на прогон), а
 `meta.json`, `verdict.json` и `transcript.log` остаются — их хватает для отчёта.
@@ -77,15 +78,6 @@ def billing_available() -> bool | None:
     return None
 
 
-def billing_exhausted(task: str, name: str) -> bool:
-    """Последняя попытка упала из-за кончившегося баланса, а не из-за поведения агента."""
-    try:
-        text = (RUNS / task / name / "transcript.log").read_text(encoding="utf-8", errors="replace")
-    except OSError:
-        return False
-    return "Insufficient Balance" in text or "HTTP 402" in text
-
-
 def alive(pid: int) -> bool:
     try:
         os.kill(pid, 0)
@@ -141,20 +133,49 @@ def run_names(task: str) -> set[str]:
     return names
 
 
+def planned_names() -> list[str]:
+    return [f"{task}/deepseek-{arm}-{repeat:02d}"
+            for task in TASKS for arm in ARMS for repeat in REPEATS]
+
+
+def cell_present(key: str) -> bool:
+    task, name = key.split("/", 1)
+    return any((base / task / name).exists()
+               for base in (RUNS, STATE_ROOT, STATE_ROOT / "homes"))
+
+
+def incomplete_cells() -> list[str]:
+    """Ячейки матрицы, которых нет или которые не зачтены."""
+    result: list[str] = []
+    for key in planned_names():
+        task, name = key.split("/", 1)
+        try:
+            data = json.loads((STATE_ROOT / task / name / "meta.json").read_text(encoding="utf-8"))
+        except (OSError, json.JSONDecodeError):
+            result.append(key)
+            continue
+        if data.get("valid") is not True:
+            result.append(key)
+    return result
+
+
+def provider_exhausted() -> bool:
+    """В логах уже есть отказ по балансу: без подтверждения баланса повторять нельзя."""
+    for task in TASKS:
+        for name in run_names(task):
+            try:
+                text = (RUNS / task / name / "transcript.log").read_text(
+                    encoding="utf-8", errors="replace")
+            except OSError:
+                continue
+            if "Insufficient Balance" in text or "HTTP 402" in text:
+                return True
+    return False
+
+
 def complete() -> bool:
     """Все ячейки матрицы на месте и валидны."""
-    for task in TASKS:
-        for arm in ARMS:
-            for repeat in REPEATS:
-                name = f"deepseek-{arm}-{repeat:02d}"
-                meta = STATE_ROOT / task / name / "meta.json"
-                try:
-                    data = json.loads(meta.read_text(encoding="utf-8"))
-                except (OSError, json.JSONDecodeError):
-                    return False
-                if data.get("valid") is not True:
-                    return False
-    return True
+    return not incomplete_cells()
 
 
 def prune_homes(min_age_s: int = 300, dry_run: bool = False) -> list[str]:
@@ -212,11 +233,18 @@ def main(argv: list[str] | None = None) -> int:
         print(stamp, "серия полная, останавливаюсь")
         return 0
 
+    balance = billing_available()
+    unknown_but_exhausted = balance is None and provider_exhausted()
+    if balance is False or unknown_but_exhausted:
+        waiting = incomplete_cells()
+        reason = "баланс провайдера исчерпан" if balance is False \
+            else "баланс не подтверждён, в логах HTTP 402"
+        print(stamp, f"{reason}: {len(waiting)} ячеек ждут пополнения, "
+                     f"попытки не тратятся")
+        return 0
+
     retries = load_retries()
     removed: list[str] = []
-    held: list[str] = []
-    balance: bool | None = None
-    checked = False
     for task in TASKS:
         for name in sorted(run_names(task)):
             meta = STATE_ROOT / task / name / "meta.json"
@@ -232,13 +260,6 @@ def main(argv: list[str] | None = None) -> int:
             used = retries.get(key, 0)
             if used >= args.max_retries:
                 continue
-            if state == "invalid" and billing_exhausted(task, name):
-                if not checked:
-                    balance = billing_available()
-                    checked = True
-                if balance is False:
-                    held.append(key)
-                    continue
             retries[key] = used + 1
             if not args.dry_run:
                 remove(task, name)
@@ -247,18 +268,14 @@ def main(argv: list[str] | None = None) -> int:
     if args.dry_run:
         for item in removed:
             print(stamp, "будет убрано", item)
-        for item in held:
-            print(stamp, "жду пополнения", item)
         print(stamp, "dry-run, драйвер не запускаю")
         return 0
-    if held:
-        print(stamp, f"баланс провайдера исчерпан: {len(held)} ячеек ждут пополнения, "
-                     f"попытки не тратятся")
     RUNS.mkdir(parents=True, exist_ok=True)
     RETRIES.write_text(json.dumps(retries, ensure_ascii=False, indent=2), encoding="utf-8")
     for item in removed:
         print(stamp, "убрано", item)
-    if not removed:
+    absent = [key for key in planned_names() if not cell_present(key)]
+    if not removed and not absent:
         print(stamp, "нечего запускать")
         return 0
 
@@ -270,7 +287,8 @@ def main(argv: list[str] | None = None) -> int:
              "--profile", args.profile, "--jobs", str(args.jobs)],
             cwd=str(REPO), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     PID.write_text(str(proc.pid), encoding="utf-8")
-    print(stamp, f"запущен драйвер {proc.pid}, убрано {len(removed)}")
+    print(stamp, f"запущен драйвер {proc.pid}, убрано {len(removed)}, "
+                 f"пустых ячеек {len(absent)}")
     return 0
 
 
