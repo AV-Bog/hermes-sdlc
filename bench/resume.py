@@ -17,6 +17,7 @@
 Пример:
     python3 bench/resume.py
     python3 bench/resume.py --max-retries 5
+    python3 bench/resume.py --report   # когда серия полная, собрать markdown
 """
 
 from __future__ import annotations
@@ -218,6 +219,8 @@ def main(argv: list[str] | None = None) -> int:
                     help="сколько раз повторять невалидную ячейку (по умолчанию 3)")
     ap.add_argument("--dry-run", action="store_true", help="только показать, что будет убрано")
     ap.add_argument("--no-prune", action="store_true", help="не удалять дома зачтённых прогонов")
+    ap.add_argument("--report", action="store_true",
+                    help="собрать markdown-сводку, когда серия станет полной")
     args = ap.parse_args(argv)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
 
@@ -231,6 +234,9 @@ def main(argv: list[str] | None = None) -> int:
         return 0
     if complete():
         print(stamp, "серия полная, останавливаюсь")
+        if args.report:
+            subprocess.run([sys.executable, str(BENCH / "report.py"),
+                            "--profile", args.profile], cwd=str(REPO))
         return 0
 
     balance = billing_available()
