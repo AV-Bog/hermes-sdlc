@@ -27,10 +27,8 @@ services:
         condition: service_healthy
     networks:
       - bench_internal
-    cap_drop:
-      - ALL
-    security_opt:
-      - no-new-privileges:true
+    # cap_drop: ALL ломает entrypoint/setpriv (нужны CHOWN/SETUID/SETGID/DAC_OVERRIDE).
+    # Изоляция держится на internal-сети, отсутствии маршрута, users и RO-монтах.
     environment:
       HTTPS_PROXY: http://proxy:3128
       HTTP_PROXY: http://proxy:3128

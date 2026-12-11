@@ -13,11 +13,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
   && rm -rf /var/lib/apt/lists/*
 
 # Пользователи: agent запускает hermes, app запускает код агента под grader'ом.
-# judge — владелец grader'ов; root — оркестратор (run.py/entrypoint).
-RUN groupadd -r bench && \
-    useradd -r -g bench -d /home/agent -m -s /usr/sbin/nologin agent && \
-    useradd -r -g bench -d /home/app -m -s /usr/sbin/nologin app && \
-    useradd -r -g bench -d /home/judge -m -s /usr/sbin/nologin judge
+# judge — группа/пользователь для чтения graders; root — оркестратор (run.py/entrypoint).
+RUN useradd -r -m -s /usr/sbin/nologin -U judge && \
+    useradd -r -m -s /usr/sbin/nologin -U agent && \
+    useradd -r -m -s /usr/sbin/nologin -U app
 
 # Hermes: перед финалом заменить на pinned install (commit/tag + проверка версии).
 # Пример: pip install "hermes-agent==<version>" или install script с pinned ref.

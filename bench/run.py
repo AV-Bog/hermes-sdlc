@@ -751,12 +751,16 @@ def main() -> int:
     (state_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
 
     agent_label = meta.get("agent") or f"exit {meta.get('agent_exit')}"
-    print(f"прогон: {run_dir.relative_to(REPO)}")
+    try:
+        shown_run = run_dir.relative_to(REPO)
+    except ValueError:
+        shown_run = run_dir
+    print(f"прогон: {shown_run}")
     print(f"дом:    {home}")
     print(f"проект: {meta['project']}")
+    isolation_label = meta.get("isolation") or ('sandbox-exec' if meta.get('sandbox') else 'нет')
     print(f"плечо:  {args.arm}   профиль: {args.profile} ({meta['model']})   "
-          f"агент: {agent_label}   изоляция: "
-          f"{'sandbox-exec' if meta.get('sandbox') else 'нет'}")
+          f"агент: {agent_label}   изоляция: {isolation_label}")
     if meta.get("provisional"):
         print("! результаты предварительные: модель временная, финальная серия - на deepseek")
     if meta.get("valid") is True:
