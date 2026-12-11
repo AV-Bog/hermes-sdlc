@@ -85,13 +85,23 @@ def existing(task: str, run_name: str, expected: dict | None = None) -> tuple[bo
     return True, status == "reusable"
 
 
-def launch(task: str, arm: str, repeat: int, profile: str, timeout: int) -> tuple[str, int]:
+def launch(task: str, arm: str, repeat: int, profile: str, timeout: int,
+           isolation: str = "auto", agent_user: str = "", grader_app_user: str = "",
+           grader_app_group: str = "") -> tuple[str, int]:
     run_name = f"{profile}-{arm}-{repeat:02d}"
     log_dir = RUNS / "series"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"{task}-{run_name}.log"
     cmd = [sys.executable, str(BENCH / "run.py"), "--task", task, "--arm", arm,
            "--n", str(repeat), "--profile", profile, "--timeout", str(timeout)]
+    if isolation and isolation != "auto":
+        cmd += ["--isolation", isolation]
+    if agent_user:
+        cmd += ["--agent-user", agent_user]
+    if grader_app_user:
+        cmd += ["--grader-app-user", grader_app_user]
+    if grader_app_group:
+        cmd += ["--grader-app-group", grader_app_group]
     with log_path.open("w", encoding="utf-8") as log:
         log.write("$ " + " ".join(cmd) + "\n\n")
         log.flush()
@@ -108,6 +118,10 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--repeats", type=repeats, default=repeats("1-10"))
     ap.add_argument("--jobs", type=int, default=4, help="сколько прогонов одновременно")
     ap.add_argument("--timeout", type=int, default=3600, help="предел на прогон агента, с")
+    ap.add_argument("--isolation", choices=["auto", "sandbox-exec", "container", "none"], default="auto")
+    ap.add_argument("--agent-user", default="")
+    ap.add_argument("--grader-app-user", default="")
+    ap.add_argument("--grader-app-group", default="")
     ap.add_argument("--dry-run", action="store_true", help="только показать план")
     args = ap.parse_args(argv)
 
@@ -166,7 +180,9 @@ def main(argv: list[str] | None = None) -> int:
     total = len(missing)
     done = 0
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
-        futures = {pool.submit(launch, task, arm, repeat, args.profile, args.timeout):
+        futures = {pool.submit(launch, task, arm, repeat, args.profile, args.timeout,
+                               args.isolation, args.agent_user, args.grader_app_user,
+                               args.grader_app_group):
                    (task, arm, repeat) for task, arm, repeat in missing}
         for future in as_completed(futures):
             task, arm, repeat = futures[future]

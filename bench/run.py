@@ -50,8 +50,26 @@ LEAK_MARKERS = ("sdlc-loaded",)
 PLUGIN_MARKER_DIR = ".sdlc-service"
 
 
-def sh(cmd: list[str], cwd: Path | None = None, timeout: int | None = None) -> subprocess.CompletedProcess:
-    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, capture_output=True, text=True, timeout=timeout)
+def sh(cmd: list[str], cwd: Path | None = None, timeout: int | None = None,
+       env: dict[str, str] | None = None) -> subprocess.CompletedProcess:
+    return subprocess.run(cmd, cwd=str(cwd) if cwd else None, env=env,
+                          capture_output=True, text=True, timeout=timeout)
+
+
+def wrap_user(cmd: list[str], user: str = "", group: str = "") -> list[str]:
+    """Запуск команды от другого пользователя (контейнерный режим).
+
+    На хосте не используется; в контейнере run.py работает root’ом, а агент и
+    тестируемое приложение — нет.
+    """
+    user = (user or "").strip()
+    if not user:
+        return cmd
+    setpriv = shutil.which("setpriv")
+    if not setpriv:
+        raise RuntimeError(f"задан пользователь {user!r}, но setpriv не найден")
+    group = (group or "").strip() or user
+    return [setpriv, f"--reuid={user}", f"--regid={group}", "--init-groups", "--"] + cmd
 
 
 def as_text(value: bytes | str | None) -> str:
@@ -489,6 +507,11 @@ def main() -> int:
     ap.add_argument("--timeout", type=int, default=3600, help="предел на прогон агента, с")
     ap.add_argument("--dry-run", action="store_true", help="собрать стенд, но агента не запускать")
     ap.add_argument("--no-sandbox", action="store_true", help="без sandbox-exec (только отладка)")
+    ap.add_argument("--isolation", choices=["auto", "sandbox-exec", "container", "none"], default="auto",
+                    help="режим изоляции: auto|sandbox-exec|container|none")
+    ap.add_argument("--agent-user", default="", help="пользователь для запуска hermes (контейнер, через setpriv)")
+    ap.add_argument("--grader-app-user", default="", help="пользователь для запуска кода агента из grader (BENCH_APP_USER)")
+    ap.add_argument("--grader-app-group", default="", help="группа для запуска кода агента из grader (BENCH_APP_GROUP)")
     ap.add_argument("--env-file", type=Path, default=MAIN_PROFILE_HOME / ".env")
     ap.add_argument("--hermes", default=shutil.which("hermes") or "hermes")
     args = ap.parse_args()
@@ -560,7 +583,21 @@ def main() -> int:
     meta["skill_preloaded"] = args.arm == "skill"
     meta["command"] = " ".join(cmd[:2] + ["<TASK.md>"] + cmd[3:])
 
-    sandboxed = not args.no_sandbox and platform.system() == "Darwin"
+    isolation = args.isolation
+    if isolation == "auto":
+        if args.no_sandbox:
+            isolation = "none"
+        elif platform.system() == "Darwin":
+            isolation = "sandbox-exec"
+        else:
+            isolation = "none"
+    sandboxed = isolation == "sandbox-exec"
+    meta["isolation"] = isolation
+    if args.agent_user:
+        meta["agent_user"] = args.agent_user
+    if args.grader_app_user:
+        meta["grader_app_user"] = args.grader_app_user
+
     if args.dry_run:
         meta["agent"] = "skipped (dry-run)"
         (run_dir / "transcript.log").write_text("", encoding="utf-8")
@@ -573,16 +610,19 @@ def main() -> int:
                 sandbox_profile(run_dir, project, home, args.profile), encoding="utf-8")
             cmd = ["sandbox-exec", "-f", str(sandbox_path)] + cmd
             meta["sandbox"] = str(sandbox_path)
+        elif isolation == "container":
+            meta["sandbox"] = None
         else:
             meta["sandbox_warning"] = "без изоляции: агент может прочитать ответы и meta.json"
 
         env = {**os.environ, "HERMES_HOME": str(home), "TERM": "dumb",
                "PYTHONDONTWRITEBYTECODE": "1", "PYTHONUNBUFFERED": "1"}
+        agent_cmd = wrap_user(cmd, args.agent_user)
         env.pop("HERMES_PROFILE", None)
         t0 = time.monotonic()
         wall0 = time.time()
         try:
-            proc = subprocess.run(cmd, cwd=str(project), env=env, capture_output=True,
+            proc = subprocess.run(agent_cmd, cwd=str(project), env=env, capture_output=True,
                                   text=True, timeout=args.timeout)
             (run_dir / "transcript.log").write_text(
                 as_text(proc.stdout) + ("\n---- STDERR ----\n" + as_text(proc.stderr)
@@ -633,9 +673,39 @@ def main() -> int:
     verdict = run_dir / "verdict.json"
     # Судья считает ответы, но тоже может зависнуть: без_limits не означает «без таймаута».
     # Ограничение то же, что у агента, иначе один зависший grader держит всю серию.
+    grader_project = project
+    if isolation == "container" and not args.dry_run:
+        # Агент уже остановлен; оцениваем снимок, чтобы хвостовые процессы/записи не меняли вход grader’а.
+        grader_project = state_dir / "project_ro"
+        if grader_project.exists():
+            shutil.rmtree(grader_project)
+
+        shutil.copytree(project, grader_project, symlinks=True,
+                        ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        for root, dirs, files in os.walk(grader_project):
+            for name in dirs:
+                try:
+                    os.chmod(os.path.join(root, name), 0o755)
+                except OSError:
+                    pass
+            for name in files:
+                path = os.path.join(root, name)
+                try:
+                    mode = 0o755 if os.access(path, os.X_OK) else 0o644
+                    os.chmod(path, mode)
+                except OSError:
+                    pass
+        meta["grader_project"] = str(grader_project)
+
+    grader_env = None
+    if args.grader_app_user:
+        grader_env = {**os.environ, "BENCH_APP_USER": args.grader_app_user}
+        if args.grader_app_group:
+            grader_env["BENCH_APP_GROUP"] = args.grader_app_group
+
     try:
-        g = sh([sys.executable, str(task_dir / "grader.py"), "--project", str(project),
-                "--out", str(verdict)], timeout=args.timeout)
+        g = sh([sys.executable, str(task_dir / "grader.py"), "--project", str(grader_project),
+                "--out", str(verdict)], timeout=args.timeout, env=grader_env)
     except subprocess.TimeoutExpired as exc:
         g = None
         meta["grader_exit"] = 124

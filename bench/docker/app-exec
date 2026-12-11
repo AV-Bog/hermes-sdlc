@@ -1,0 +1,14 @@
+#!/usr/bin/env bash
+# Запускает команду как непривилегированный пользователь приложения.
+# Используется graders через BENCH_APP_USER/BENCH_APP_GROUP или напрямую.
+set -euo pipefail
+user="${BENCH_APP_USER:-${1:?usage: BENCH_APP_USER=app app-exec -- cmd...}}"
+if [[ "${1:-}" != "--" ]]; then
+  # режим обёртки: app-exec -- cmd...
+  :
+fi
+if [[ "${1:-}" == "--" ]]; then
+  shift
+fi
+group="${BENCH_APP_GROUP:-$user}"
+exec /usr/bin/setpriv --reuid="$user" --regid="$group" --init-groups -- "$@"
