@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Один прогон стенда: дом агента, песочница, запуск, вердикт.
 
-Как запускать, что лежит в каталоге прогона и как устроена изоляция - в `bench/README.md`.
+Как запускать, что лежит в каталоге прогона и как устроена изоляция - в `bench/README.md` и `docs/isolation.md`.
 """
 
 from __future__ import annotations
@@ -95,7 +95,7 @@ def matrix_siblings(state_dir: Path, home: Path, profile_name: str) -> list[Path
 def sandbox_profile(run_dir: Path, project: Path, home: Path, profile_name: str) -> str:
     """Профиль песочницы для `sandbox-exec`: агент пишет только в проект и свой дом.
 
-    Пути обязаны быть каноничными (resolve), порядок правил важен - почему, в `bench/README.md`.
+    Пути обязаны быть каноничными (resolve), порядок правил важен - почему, в `docs/isolation.md`.
     Запрет на весь домашний каталог закрывает утечку из §16: агент плеча `off` записал
     `server.py` в `~/`, сообщил об успехе, а судья не нашёл файл в проекте.
     """
