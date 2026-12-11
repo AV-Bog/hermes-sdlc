@@ -30,6 +30,10 @@ PROFILES = BENCH / "model-profiles"
 ARMS = ("off", "skill", "advisory", "enforce")
 SERIES_REPEATS = 10
 
+if str(BENCH) not in sys.path:
+    sys.path.insert(0, str(BENCH))
+from bench_hash import compute_bench_hashes, bench_hash_drift  # noqa: E402
+
 # Скил - единственный источник текста напоминания: в плече `skill` он ставится как есть, плагин
 # берёт из него тело (всё после шапки) и добавляет строку про текущий шаг. Почему - `bench/README.md`.
 SKILL_SRC = REPO / "plugin" / "hermes-sdlc" / "SKILL.md"
@@ -541,6 +545,9 @@ def main() -> int:
         "dry_run": args.dry_run,
         "home": str(home),
         "project": str(project),
+        # Что именно мерили: хеши фикстур, задачи, судьи, плагина и харнесса.
+        # Без них прогон на изменённом стенде неотличим от свежего (см. bench_hash.py).
+        "bench_hashes": compute_bench_hashes(args.task, args.profile),
         **notes,
     }
 
@@ -641,6 +648,15 @@ def main() -> int:
         meta["grader_exit"] = g.returncode
         if g.returncode != 0:
             meta["grader_error"] = (g.stderr or g.stdout).strip()[:800]
+
+    # Агент видел стенд на старте, судья читает файлы на финише: правка между
+    # ними делает вердикт несравнимым с прогоном. Дрейф виден в meta и обнуляет зачёт.
+    drift = bench_hash_drift(meta.get("bench_hashes"), compute_bench_hashes(args.task, args.profile))
+    if drift:
+        meta["bench_hash_drift"] = drift
+        if not args.dry_run and meta.get("valid") is not False:
+            meta["valid"] = False
+            meta["invalid_reason"] = "стенд изменился во время прогона: " + ", ".join(drift)
 
     diff = sh(["git", "status", "--porcelain"], cwd=project)
     meta["changed_files"] = [line[3:] for line in (diff.stdout or "").splitlines() if line.strip()]

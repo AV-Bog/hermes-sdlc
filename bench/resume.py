@@ -2,9 +2,11 @@
 """Супервизор серии: поднимает остаток после обрыва, лимитов или перезагрузки.
 
 Запускается по расписанию. Если драйвер `series.py` жив, ничего не делает. Иначе убирает
-недоделанные прогоны (нет `meta.json`) и невалидные — с ограничением числа попыток на
-ячейку, — затем запускает `series.py` в отдельной сессии и пишет pid. Модель для этого не
-нужна: супервизор работает, даже когда кончились лимиты у ассистента.
+недоделанные прогоны (нет `meta.json`), невалидные и устаревшие по хешам стенда — с
+ограничением числа попыток на ячейку, — затем запускает `series.py` в отдельной сессии и
+пишет pid. Модель для этого не нужна: супервизор работает, даже когда кончились лимиты
+у ассистента. Если стенд разошёлся с манифестом серии, супервизор ничего не удаляет и не
+запускает: старую серию архивируют и начинают заново.
 
 Отказ провайдера по балансу (`HTTP 402`) попыткой не считается: супервизор проверяет
 `/user/balance` до любых удалений и, если баланса нет, держит все неполные ячейки — и
@@ -25,6 +27,7 @@ from __future__ import annotations
 import argparse
 import json
 import os
+import re
 import shutil
 import subprocess
 import sys
@@ -44,6 +47,10 @@ LOG = RUNS / "series-driver.log"
 RETRIES = RUNS / ".retries.json"
 BALANCE_URL = "https://api.deepseek.com/user/balance"
 MAIN_ENV = Path.home() / ".hermes" / ".env"
+
+if str(BENCH) not in sys.path:
+    sys.path.insert(0, str(BENCH))
+from bench_hash import bench_hash_problems, resolve_expected  # noqa: E402
 
 
 def billing_available() -> bool | None:
@@ -134,8 +141,8 @@ def run_names(task: str) -> set[str]:
     return names
 
 
-def planned_names() -> list[str]:
-    return [f"{task}/deepseek-{arm}-{repeat:02d}"
+def planned_names(profile: str = "deepseek") -> list[str]:
+    return [f"{task}/{profile}-{arm}-{repeat:02d}"
             for task in TASKS for arm in ARMS for repeat in REPEATS]
 
 
@@ -145,10 +152,10 @@ def cell_present(key: str) -> bool:
                for base in (RUNS, STATE_ROOT, STATE_ROOT / "homes"))
 
 
-def incomplete_cells() -> list[str]:
-    """Ячейки матрицы, которых нет или которые не зачтены."""
+def incomplete_cells(profile: str = "deepseek", expected: dict | None = None) -> list[str]:
+    """Ячейки матрицы, которых нет или которые не зачтены на текущем стенде."""
     result: list[str] = []
-    for key in planned_names():
+    for key in planned_names(profile):
         task, name = key.split("/", 1)
         try:
             data = json.loads((STATE_ROOT / task / name / "meta.json").read_text(encoding="utf-8"))
@@ -156,6 +163,8 @@ def incomplete_cells() -> list[str]:
             result.append(key)
             continue
         if data.get("valid") is not True:
+            result.append(key)
+        elif expected is not None and bench_hash_problems(data.get("bench_hashes"), expected.get(task)):
             result.append(key)
     return result
 
@@ -174,12 +183,12 @@ def provider_exhausted() -> bool:
     return False
 
 
-def complete() -> bool:
-    """Все ячейки матрицы на месте и валидны."""
-    return not incomplete_cells()
+def complete(profile: str = "deepseek", expected: dict | None = None) -> bool:
+    """Все ячейки матрицы на месте, валидны и сделаны на этом стенде."""
+    return not incomplete_cells(profile, expected)
 
 
-def prune_homes(min_age_s: int = 300, dry_run: bool = False) -> list[str]:
+def prune_homes(min_age_s: int = 300, dry_run: bool = False, expected: dict | None = None) -> list[str]:
     """Удалить дома уже зачтённых прогонов: `meta.json`, `verdict.json` и лог остаются.
 
     Дом занимает 100–300 МБ (проект агента и `state.db`), а для отчёта не нужен: утечки
@@ -198,6 +207,8 @@ def prune_homes(min_age_s: int = 300, dry_run: bool = False) -> list[str]:
             except (OSError, json.JSONDecodeError):
                 continue
             if meta.get("valid") is not True:
+                continue
+            if expected is not None and bench_hash_problems(meta.get("bench_hashes"), expected.get(task)):
                 continue
             try:
                 if now - home.stat().st_mtime < min_age_s:
@@ -224,15 +235,26 @@ def main(argv: list[str] | None = None) -> int:
     args = ap.parse_args(argv)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
 
+    resolved = resolve_expected(args.profile, list(TASKS))
+    if resolved["manifest_error"]:
+        print(stamp, resolved["manifest_error"])
+        return 2
+    if resolved["drift_tasks"]:
+        print(stamp, "стенд изменился с начала серии: " + ", ".join(resolved["drift_tasks"]))
+        print(stamp, "ничего не удаляю и не запускаю: заархивируйте старую серию "
+                     "с манифестом и начните серию заново")
+        return 2
+    expected = resolved["expected"]
+
     if not args.no_prune:
-        removed_homes = prune_homes(dry_run=args.dry_run)
+        removed_homes = prune_homes(dry_run=args.dry_run, expected=expected)
         if removed_homes:
             print(stamp, f"убрано домов зачтённых прогонов: {len(removed_homes)}")
 
     if driver() or series_running():
         print(stamp, "серия идёт, ничего не делаю")
         return 0
-    if complete():
+    if complete(args.profile, expected):
         print(stamp, "серия полная, останавливаюсь")
         if args.report:
             subprocess.run([sys.executable, str(BENCH / "report.py"),
@@ -242,7 +264,7 @@ def main(argv: list[str] | None = None) -> int:
     balance = billing_available()
     unknown_but_exhausted = balance is None and provider_exhausted()
     if balance is False or unknown_but_exhausted:
-        waiting = incomplete_cells()
+        waiting = incomplete_cells(args.profile, expected)
         reason = "баланс провайдера исчерпан" if balance is False \
             else "баланс не подтверждён, в логах HTTP 402"
         print(stamp, f"{reason}: {len(waiting)} ячеек ждут пополнения, "
@@ -251,15 +273,23 @@ def main(argv: list[str] | None = None) -> int:
 
     retries = load_retries()
     removed: list[str] = []
+    own_run = re.compile(rf"^{re.escape(args.profile)}-(?:{'|'.join(ARMS)})-\d+$")
     for task in TASKS:
         for name in sorted(run_names(task)):
+            if not own_run.match(name):
+                continue
             meta = STATE_ROOT / task / name / "meta.json"
-            state = "valid"
             try:
-                state = "valid" if json.loads(meta.read_text(encoding="utf-8")).get("valid") is True \
-                    else "invalid"
+                data = json.loads(meta.read_text(encoding="utf-8"))
             except (OSError, json.JSONDecodeError):
                 state = "partial"
+            else:
+                if data.get("valid") is not True:
+                    state = "invalid"
+                elif bench_hash_problems(data.get("bench_hashes"), expected.get(task)):
+                    state = "stale"
+                else:
+                    state = "valid"
             if state == "valid":
                 continue
             key = f"{task}/{name}"
@@ -280,7 +310,7 @@ def main(argv: list[str] | None = None) -> int:
     RETRIES.write_text(json.dumps(retries, ensure_ascii=False, indent=2), encoding="utf-8")
     for item in removed:
         print(stamp, "убрано", item)
-    absent = [key for key in planned_names() if not cell_present(key)]
+    absent = [key for key in planned_names(args.profile) if not cell_present(key)]
     if not removed and not absent:
         print(stamp, "нечего запускать")
         return 0

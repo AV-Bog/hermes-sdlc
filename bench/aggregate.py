@@ -25,6 +25,12 @@ TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 EMPTY = "—"
 
+if str(BENCH) not in sys.path:
+    sys.path.insert(0, str(BENCH))
+from bench_hash import bench_hash_drift as _hash_drift  # noqa: E402
+from bench_hash import bench_hash_problems as _hash_problems  # noqa: E402
+from bench_hash import resolve_expected  # noqa: E402
+
 
 def read_json(path: Path) -> dict | None:
     """Вернуть dict из файла или None, если файла нет/он не читается."""
@@ -126,7 +132,8 @@ def invalid_label(meta: dict) -> str:
     return f"{label} [{'; '.join(details)}]" if details else label
 
 
-def diagnostic_record(task: str, arm: str, name: str, meta: dict | None) -> dict[str, Any]:
+def diagnostic_record(task: str, arm: str, name: str, meta: dict | None,
+                      expected_hashes: dict[str, Any] | None = None) -> dict[str, Any]:
     """Одна строка диагностики прогона; все поля есть и без meta.json."""
     if meta is None:
         return {
@@ -143,6 +150,7 @@ def diagnostic_record(task: str, arm: str, name: str, meta: dict | None) -> dict
             "dry_run": None,
             "invalid_reason": None,
             "timeout": None,
+            "bench_hash_problems": [],
         }
     return {
         "run": name,
@@ -158,6 +166,7 @@ def diagnostic_record(task: str, arm: str, name: str, meta: dict | None) -> dict
         "dry_run": meta.get("dry_run"),
         "invalid_reason": meta.get("invalid_reason"),
         "timeout": meta.get("timed_out"),
+        "bench_hash_problems": _hash_problems(meta.get("bench_hashes"), expected_hashes),
     }
 
 
@@ -189,6 +198,7 @@ def diagnostic_flags(records: list[dict[str, Any]]) -> dict[str, int | None]:
             for r in records
         ),
         "timeout": sum(r["timeout"] is True for r in records),
+        "bench_hash_mismatch": sum(bool(r.get("bench_hash_problems")) for r in records),
     }
 
 
@@ -201,6 +211,7 @@ def fmt_diagnostics(flags: dict[str, int | None]) -> str | None:
         ("leaks_positive", "leaks > 0"),
         ("timeout", "timeout"),
         ("plugin_mode_mismatch", "plugin mode mismatch"),
+        ("bench_hash_mismatch", "bench_hash mismatch"),
         ("dry_run", "dry-run"),
     ):
         if flags.get(key):
@@ -232,7 +243,8 @@ def judge_observation(task: str, name: str) -> dict[str, Any]:
     return {"summary": summary, "passed": passed, "total": total, "score": score}
 
 
-def aggregate_arm(task: str, arm: str, entries: list[tuple[str, dict | None]]) -> dict[str, Any]:
+def aggregate_arm(task: str, arm: str, entries: list[tuple[str, dict | None]],
+                  expected_hashes: dict[str, Any] | None = None) -> dict[str, Any]:
     calls: list[float] = []
     aux_calls: list[float] = []
     costs: list[float] = []
@@ -244,6 +256,9 @@ def aggregate_arm(task: str, arm: str, entries: list[tuple[str, dict | None]]) -
 
     for name, meta in entries:
         if meta is None or meta.get("valid") is not True:
+            continue
+        # Прогон на другом стенде не попадает в медианы: его вердикт несравним с соседями.
+        if _hash_problems(meta.get("bench_hashes"), expected_hashes):
             continue
         valid_count += 1
 
@@ -305,6 +320,7 @@ def aggregate_arm(task: str, arm: str, entries: list[tuple[str, dict | None]]) -
 
 
 def aggregate_task(profile: str, task: str, arm: str | None = None) -> dict[str, Any]:
+    expected_hashes = resolve_expected(profile, [task])["expected"].get(task)
     runs = find_runs(profile, task, arm)
     entries_by_arm: dict[str, list[tuple[str, dict | None]]] = {}
     for arm_name, names in runs.items():
@@ -315,18 +331,22 @@ def aggregate_task(profile: str, task: str, arm: str | None = None) -> dict[str,
             meta = read_json(STATE_ROOT / task / name / "meta.json")
             entries_by_arm[arm_name].append((name, meta))
 
-    arms = [aggregate_arm(task, name, entries_by_arm[name]) for name in ARMS if name in entries_by_arm]
+    arms = [aggregate_arm(task, name, entries_by_arm[name], expected_hashes)
+            for name in ARMS if name in entries_by_arm]
 
     records: list[dict[str, Any]] = []
     invalid: Counter[str] = Counter()
     missing_meta: list[str] = []
     for arm_name, entries in entries_by_arm.items():
         for name, meta in entries:
-            records.append(diagnostic_record(task, arm_name, name, meta))
+            records.append(diagnostic_record(task, arm_name, name, meta, expected_hashes))
             if meta is None:
                 missing_meta.append(name)
             elif meta.get("valid") is not True:
                 invalid[invalid_label(meta)] += 1
+            elif _hash_problems(meta.get("bench_hashes"), expected_hashes):
+                drift = ", ".join(_hash_drift(meta.get("bench_hashes"), expected_hashes))
+                invalid[f"bench_hash mismatch: {drift}"] += 1
 
     flags = diagnostic_flags(records)
     for row in arms:

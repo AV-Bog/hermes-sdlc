@@ -2,8 +2,11 @@
 """Серия прогонов матрицы: задачи × плечи × повторы, с ограничением параллелизма.
 
 Запускает `run.py` для каждой недостающей ячейки и складывает логи в
-`bench/runs/series/`. Уже существующие каталоги прогонов не трогает: серию можно
-прервать и продолжить, а неудачные прогоны удалить вручную и повторить.
+`bench/runs/series/`. Переиспользуется только прогон с `valid=true` и
+хешами стенда, совпадающими с манифестом серии (`bench/bench_hash.py`).
+Невалидный, недоделанный или сделанный на другом стенде каталог серию
+прерывает (`resume.py` уберёт его с учётом попыток), а не пропускается молча:
+иначе серия собиралась «полной» с дырами и чужими вердиктами.
 
 Пример:
     python3 bench/series.py --profile deepseek --jobs 4
@@ -28,6 +31,14 @@ TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 PRINT_LOCK = threading.Lock()
 
+if str(BENCH) not in sys.path:
+    sys.path.insert(0, str(BENCH))
+from bench_hash import (  # noqa: E402
+    bench_hash_problems,
+    resolve_expected,
+    write_manifest,
+)
+
 
 def repeats(value: str) -> list[int]:
     """`1-10` или `1,3,5` -> список повторов."""
@@ -46,17 +57,32 @@ def repeats(value: str) -> list[int]:
     return sorted(set(result))
 
 
-def existing(task: str, run_name: str) -> tuple[bool, bool | None]:
-    """Есть ли прогон и валиден ли он; `None` - каталог есть, а meta.json ещё нет."""
+def classify_run(task: str, run_name: str, expected: dict | None) -> tuple[str, str]:
+    """Статус ячейки: `missing`, `reusable` или причина, почему переиспользовать нельзя."""
     meta_path = STATE_ROOT / task / run_name / "meta.json"
     run_dir = RUNS / task / run_name
-    if not (run_dir.exists() or meta_path.parent.exists()
-            or (STATE_ROOT / "homes" / task / run_name).exists()):
-        return False, None
+    home = STATE_ROOT / "homes" / task / run_name
+    if not (run_dir.exists() or meta_path.parent.exists() or home.exists()):
+        return "missing", ""
     try:
-        return True, json.loads(meta_path.read_text(encoding="utf-8")).get("valid")
+        meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
-        return True, None
+        return "no-meta", "каталог есть, meta.json нет или не читается (прогон идёт или недоделан)"
+    if meta.get("valid") is not True:
+        reason = meta.get("invalid_reason") or f"valid={meta.get('valid')!r}"
+        return "invalid", str(reason)
+    problems = bench_hash_problems(meta.get("bench_hashes"), expected)
+    if problems:
+        return "stale", "; ".join(problems)
+    return "reusable", ""
+
+
+def existing(task: str, run_name: str, expected: dict | None = None) -> tuple[bool, bool | None]:
+    """Совместимый вид прежнего `existing()`: есть ли прогон и валиден ли по хешам стенда."""
+    status, _reason = classify_run(task, run_name, expected)
+    if status == "missing":
+        return False, None
+    return True, status == "reusable"
 
 
 def launch(task: str, arm: str, repeat: int, profile: str, timeout: int) -> tuple[str, int]:
@@ -93,22 +119,48 @@ def main(argv: list[str] | None = None) -> int:
     if args.jobs < 1:
         ap.error("--jobs должно быть положительным")
 
+    resolved = resolve_expected(args.profile, tasks)
+    if resolved["manifest_error"]:
+        print(resolved["manifest_error"])
+        return 2
+    if resolved["drift_tasks"]:
+        print("стенд изменился с начала серии: " + ", ".join(resolved["drift_tasks"]))
+        print("серия прервана: манифест и прогоны старой серии нельзя смешивать "
+              "с новым стендом; заархивируйте их и начните серию заново")
+        return 2
+    expected = resolved["expected"]
+
     planned = [(task, arm, repeat) for task in tasks for arm in arms for repeat in args.repeats]
     missing: list[tuple[str, str, int]] = []
+    blocked: list[tuple[str, str, str]] = []
     skipped = 0
     for task, arm, repeat in planned:
         run_name = f"{args.profile}-{arm}-{repeat:02d}"
-        present, valid = existing(task, run_name)
-        if present:
+        status, reason = classify_run(task, run_name, expected.get(task))
+        if status == "reusable":
             skipped += 1
-            state = "валиден" if valid else ("невалиден" if valid is False else "без meta")
-            print(f"пропуск {task}/{run_name}: уже есть, {state}")
-        else:
+            print(f"пропуск {task}/{run_name}: уже есть, валиден")
+        elif status == "missing":
             missing.append((task, arm, repeat))
+        else:
+            blocked.append((f"{task}/{run_name}", status, reason))
+            print(f"блок {task}/{run_name}: уже есть, переиспользовать нельзя ({reason})")
 
-    print(f"план: {len(planned)}, пропущено: {skipped}, запустить: {len(missing)}")
+    print(f"план: {len(planned)}, пропущено: {skipped}, "
+          f"запустить: {0 if blocked else len(missing)}"
+          + (f", заблокировано: {len(blocked)}" if blocked else ""))
+    if blocked:
+        print("серия прервана: блокированные ячейки уберите resume.py или вручную "
+              "(невалидные — с учётом попыток, устаревшие по стенду — переименовав в архив)")
+        return 1
     if args.dry_run or not missing:
+        if args.dry_run and resolved["manifest"] is None and missing:
+            print("dry-run: манифест серии будет создан при первом настоящем запуске")
         return 0
+
+    if resolved["manifest"] is None:
+        manifest = write_manifest(args.profile)
+        print(f"манифест серии: {manifest}")
 
     failed: list[str] = []
     total = len(missing)

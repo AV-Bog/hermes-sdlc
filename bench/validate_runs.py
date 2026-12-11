@@ -30,6 +30,10 @@ EXPECTED_PER_ARM = 10
 IN_PROGRESS_MINUTES = 20
 VERDICT_FIELDS = ("score", "passed", "total", "summary")
 
+if str(BENCH) not in sys.path:
+    sys.path.insert(0, str(BENCH))
+from bench_hash import bench_hash_problems, resolve_expected  # noqa: E402
+
 
 def load_json(path: Path) -> tuple[str, dict | None]:
     """Прочитать объект JSON. Возврат: ('ok', dict) или причина, почему не вышло."""
@@ -130,7 +134,8 @@ def invalid_reason(meta: dict) -> str:
 
 
 def check_meta(meta: dict, arm: str, repeat: int, task: str, profile: str,
-               expectations: dict[str, Any]) -> list[str]:
+               expectations: dict[str, Any],
+               expected_hashes: dict[str, Any] | None = None) -> list[str]:
     """Проверки meta.json: личность прогона, режим, внутренние поля и метрики."""
     problems: list[str] = []
 
@@ -148,12 +153,12 @@ def check_meta(meta: dict, arm: str, repeat: int, task: str, profile: str,
             problems.append("нет meta.model")
         elif meta["model"] != expected_model:
             problems.append(f"meta.model={meta['model']!r}, ожидалось {expected_model!r}")
-    expected_provisional = expectations.get("provisional", False)
+    expected_hashesisional = expectations.get("provisional", False)
     if "provisional" not in meta:
         problems.append("нет meta.provisional")
-    elif meta["provisional"] is not expected_provisional:
+    elif meta["provisional"] is not expected_hashesisional:
         problems.append(
-            f"meta.provisional={meta['provisional']!r}, ожидалось {expected_provisional!r}")
+            f"meta.provisional={meta['provisional']!r}, ожидалось {expected_hashesisional!r}")
 
     valid = meta.get("valid") is True
     if not valid:
@@ -236,6 +241,11 @@ def check_meta(meta: dict, arm: str, repeat: int, task: str, profile: str,
     elif not isinstance(meta["changed_files"], list):
         problems.append(f"changed_files={meta['changed_files']!r} (ожидается список)")
 
+    # Хеши стенда: прогон на другом стенде (старая фикстура, другой судья/плагин)
+    # неотличим по личности и valid, но несравним с соседями по серии.
+    if expected_hashes is not None:
+        problems.extend(bench_hash_problems(meta.get("bench_hashes"), expected_hashes))
+
     return problems
 
 
@@ -252,7 +262,8 @@ def check_verdict(path: Path) -> list[str]:
 
 
 def validate_run(entry: dict[str, Any], profile: str,
-                 expectations: dict[str, Any]) -> dict[str, Any]:
+                 expectations: dict[str, Any],
+                 expected_hashes: dict[str, Any] | None = None) -> dict[str, Any]:
     task, name, arm = entry["task"], entry["run"], entry["arm"]
     result: dict[str, Any] = {
         "task": task,
@@ -278,7 +289,7 @@ def validate_run(entry: dict[str, Any], profile: str,
         result["problems"].append("нет meta.json" if state == "missing" else f"meta.json: {state}")
         return result
 
-    problems = check_meta(meta, arm, entry["repeat"], task, profile, expectations)
+    problems = check_meta(meta, arm, entry["repeat"], task, profile, expectations, expected_hashes)
     problems.extend(check_verdict(RUNS / task / name / "verdict.json"))
     result["problems"] = problems
     result["status"] = "error" if problems else "ok"
@@ -329,12 +340,15 @@ def main(argv: list[str] | None = None) -> int:
 
     expectations = profile_expectations(args.profile)
     tasks = [args.task] if args.task else list(TASKS)
+    resolved = resolve_expected(args.profile, tasks)
+    expected_by_task = resolved["expected"]
     pairs = {(task, arm): [] for task in tasks for arm in ARMS}
     rows: list[dict[str, Any]] = []
     for task in tasks:
         for entry in find_runs(args.profile, task):
             pairs[(task, entry["arm"])].append(entry)
-            rows.append(validate_run(entry, args.profile, expectations))
+            rows.append(validate_run(entry, args.profile, expectations,
+                                     expected_by_task.get(task)))
 
     # Полнота - это не только количество: повторы обязаны быть ровно 1..N. Иначе серия
     # из десяти прогонов с номерами 11..20 считалась бы готовой, хотя это другие повторы.
@@ -346,6 +360,19 @@ def main(argv: list[str] | None = None) -> int:
             series_problems.append(
                 f"{task}/{arm}: {len(entries)} прогонов, повторы "
                 f"{sorted(actual_repeats)}, ожидалось 1..{args.expected_per_arm}")
+    manifest_info = None
+    if resolved["manifest_error"]:
+        series_problems.append(f"манифест серии: {resolved['manifest_error']}")
+    elif resolved["manifest"] is not None:
+        manifest_info = {
+            "created_at": resolved["manifest"].get("created_at"),
+            "git_commit": resolved["manifest"].get("git_commit"),
+            "drift_tasks": resolved["drift_tasks"],
+        }
+    if resolved["drift_tasks"]:
+        series_problems.append(
+            "стенд изменился с начала серии (манифест): " + ", ".join(resolved["drift_tasks"])
+            + "; прогоны серии сравнимы только с манифестом, не с текущим стендом")
     complete = not series_problems
     completeness = {
         "expected_per_arm": args.expected_per_arm,
@@ -361,6 +388,7 @@ def main(argv: list[str] | None = None) -> int:
     report = {
         "profile": args.profile,
         "expectations": expectations,
+        "manifest": manifest_info,
         "runs": rows,
         "completeness": completeness,
         "totals": {

@@ -94,7 +94,8 @@ def short(value: Any, limit: int = 90) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
-def run_records(profile: str, task: str, validate_module: Any) -> list[dict[str, Any]]:
+def run_records(profile: str, task: str, validate_module: Any,
+                expected_hashes: dict[str, Any] | None = None) -> list[dict[str, Any]]:
     """Прочитать meta и verdict каждого прогона; отсутствующие файлы не ломают отчёт."""
     records: list[dict[str, Any]] = []
     for entry in validate_module.find_runs(profile, task):
@@ -108,6 +109,14 @@ def run_records(profile: str, task: str, validate_module: Any) -> list[dict[str,
                   if isinstance(check, dict) and not check.get("ok")] \
             if isinstance(checks, list) else []
         usage = meta.get("usage_db") if isinstance(meta.get("usage_db"), dict) else {}
+        problems: list[str] = []
+        if meta and expected_hashes is not None:
+            problems = validate_module.bench_hash_problems(meta.get("bench_hashes"), expected_hashes)
+        valid = meta.get("valid") if meta else None
+        reason = meta.get("invalid_reason") if meta else None
+        if problems and valid is True:
+            valid = False
+            reason = "; ".join(problems)
         records.append({
             "task": task,
             "run": entry["run"],
@@ -117,8 +126,9 @@ def run_records(profile: str, task: str, validate_module: Any) -> list[dict[str,
             "meta": meta,
             "verdict": verdict,
             "failed": failed,
-            "valid": meta.get("valid") if meta else None,
-            "reason": meta.get("invalid_reason"),
+            "valid": valid,
+            "reason": reason,
+            "bench_hash_problems": problems,
             "cost": usage.get("cost_usd"),
             "duration": meta.get("duration_s"),
         })
@@ -167,7 +177,8 @@ def render(profile: str, task_filter: str | None, expected_per_arm: int,
 
     all_records: list[dict[str, Any]] = []
     for task in tasks:
-        records = run_records(profile, task, validate_module)
+        expected_hashes = validate_module.resolve_expected(profile, [task])["expected"].get(task)
+        records = run_records(profile, task, validate_module, expected_hashes)
         all_records.extend(records)
         lines += [f"## Прогоны: {task}", ""]
         if not records:
@@ -212,7 +223,8 @@ def render(profile: str, task_filter: str | None, expected_per_arm: int,
     lines += [
         "## Как читать",
         "",
-        "- `валиден` — прогон с `meta.valid=true`: агент и судья завершились, плечо подтверждено.",
+        "- `валиден` — прогон с `meta.valid=true`, подтверждённым плечом и совпадающими хешами стенда "
+        "по манифесту серии: агент и судья завершились на том же стенде, что и соседи.",
         "- `судья` — `passed/total` поведенческих проверок; `score` — их доля.",
         "- `время` и `цена` — из `meta.json`, цена по всей базе прогона, включая субагентов.",
         "- `meta.json` лежит в `~/.hermes/bench/<задача>/<прогон>/meta.json`; "
