@@ -1,0 +1,8 @@
+# Override для dry-run/smoke без ключа DeepSeek.
+# Использование:
+#   docker compose -f bench/docker/compose.yaml -f bench/docker/compose.nokey.yaml run --rm --no-deps runner ...
+services:
+  runner:
+    environment:
+      DEEPSEEK_API_KEY: ""
+      DEEPSEEK_API_KEY_FILE: /dev/null

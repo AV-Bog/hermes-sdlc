@@ -10,9 +10,12 @@ cp bench/docker/secrets/deepseek.env.example bench/docker/secrets/deepseek.env
 chmod 600 bench/docker/secrets/deepseek.env
 # вписать DEEPSEEK_API_KEY=...
 
-# 2) Поднять Docker Desktop / docker daemon
+# 2) Санитайзенный контекст (без grader.py/секретов/.git/bench/runs)
+./bench/docker/prepare-context.sh
 
-# 3) Собрать образ
+# 3) Поднять Docker Desktop / docker daemon
+
+# 4) Собрать образ
 docker compose -f bench/docker/compose.yaml build
 ```
 

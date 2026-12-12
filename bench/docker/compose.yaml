@@ -2,7 +2,7 @@ name: hermes-bench
 
 services:
   proxy:
-    image: ubuntu/squid:6.10-24.10_edge
+    image: ubuntu/squid@sha256:c9f5212b147a766529c7b026e2bebed37b998d33d0066b658596af5eba7cc65c # 6.10-24.10_edge
     restart: unless-stopped
     volumes:
       - ./proxy/squid.conf:/etc/squid/squid.conf:ro
@@ -21,14 +21,23 @@ services:
       dockerfile: bench/docker/Dockerfile
       args:
         # Перед финалом зафиксировать версию/коммит hermes.
-        HERMES_PIP_SPEC: "hermes-agent"
+        HERMES_REPO: "https://github.com/NousResearch/hermes-agent.git"
+        HERMES_REF: "7b3c7aef31da73aabab0aa7fd15fdfe7c838834e"
     depends_on:
       proxy:
-        condition: service_started
+        condition: service_healthy
     networks:
       - bench_internal
-    # cap_drop: ALL ломает entrypoint/setpriv (нужны CHOWN/SETUID/SETGID/DAC_OVERRIDE).
-    # Изоляция держится на internal-сети, отсутствии маршрута, users и RO-монтах.
+    cap_drop:
+      - ALL
+    cap_add:
+      - CHOWN
+      - DAC_OVERRIDE
+      - FOWNER
+      - SETUID
+      - SETGID
+      - KILL
+      - SYS_ADMIN
     environment:
       HTTPS_PROXY: http://proxy:3128
       HTTP_PROXY: http://proxy:3128
@@ -37,14 +46,24 @@ services:
       BENCH_RUNS_DIR: /runs
       BENCH_STATE_ROOT: /state
       BENCH_CHECK_NO_ROUTE: "1"
+      BENCH_ISOLATION: container
+      # hermes_ref берётся из ENV образа (Dockerfile ARG HERMES_REF); image_digest
+      # передаётся снаружи, если известен digest собранного образа.
+      BENCH_IMAGE_DIGEST: ${BENCH_IMAGE_DIGEST:-}
       DEEPSEEK_API_KEY_FILE: /run/secrets/deepseek.env
       # контейнерный режим: оркестратор root, агент/app — непривилегированные
     volumes:
-      - ../..:/repo:ro
+      - ./.context:/mnt/src:ro
+      - ../../bench/tasks:/mnt/graders:ro
       - ../runs:/runs
       - bench_state:/state
-      - ./secrets/deepseek.env:/run/secrets/deepseek.env:ro
-    working_dir: /repo
+      - type: bind
+        source: ./secrets/deepseek.env
+        target: /run/secrets/deepseek.env
+        read_only: true
+        bind:
+          create_host_path: false
+    working_dir: /work/repo
     # По умолчанию один прогон не запускаем; команду передаёт series.py / оператор.
     command: ["python3", "--version"]
 

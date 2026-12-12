@@ -2,13 +2,21 @@
 # Запускает команду как непривилегированный пользователь приложения.
 # Используется graders через BENCH_APP_USER/BENCH_APP_GROUP или напрямую.
 set -euo pipefail
-user="${BENCH_APP_USER:-${1:?usage: BENCH_APP_USER=app app-exec -- cmd...}}"
-if [[ "${1:-}" != "--" ]]; then
-  # режим обёртки: app-exec -- cmd...
-  :
+
+if [[ -n "${BENCH_APP_USER:-}" ]]; then
+  user="${BENCH_APP_USER}"
+  group="${BENCH_APP_GROUP:-$user}"
+  if [[ "${1:-}" == "--" ]]; then shift; fi
+  exec /usr/bin/setpriv --reuid="$user" --regid="$group" --init-groups -- "$@"
 fi
-if [[ "${1:-}" == "--" ]]; then
+
+# Режим CLI: app-exec <user> [group] -- cmd...
+user="${1:?usage: app-exec <user> [group] -- cmd...}"
+shift
+group="$user"
+if [[ "${1:-}" != "--" && $# -gt 1 ]]; then
+  group="$1"
   shift
 fi
-group="${BENCH_APP_GROUP:-$user}"
+if [[ "${1:-}" == "--" ]]; then shift; fi
 exec /usr/bin/setpriv --reuid="$user" --regid="$group" --init-groups -- "$@"
