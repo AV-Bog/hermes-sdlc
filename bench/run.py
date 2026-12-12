@@ -69,7 +69,8 @@ def wrap_user(cmd: list[str], user: str = "", group: str = "") -> list[str]:
     if not setpriv:
         raise RuntimeError(f"задан пользователь {user!r}, но setpriv не найден")
     group = (group or "").strip() or user
-    return [setpriv, f"--reuid={user}", f"--regid={group}", "--init-groups", "--"] + cmd
+    return [setpriv, f"--reuid={user}", f"--regid={group}", "--init-groups",
+            "--bounding-set=-all", "--no-new-privs", "--"] + cmd
 
 
 def as_text(value: bytes | str | None) -> str:
@@ -255,7 +256,7 @@ def verify_arm(arm: str, home: Path, skill_sha256: str | None) -> tuple[dict | N
 
 
 def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: dict,
-               project: Path) -> dict:
+               project: Path, *, copy_env: bool = True) -> dict:
     home.mkdir(parents=True, exist_ok=True)
     tmpl = (BENCH / "home-template" / "config.yaml.tmpl").read_text(encoding="utf-8")
     enabled = "[]" if arm in ("off", "skill") else "[hermes-sdlc]"
@@ -309,19 +310,19 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
     else:
         notes["reminder_warning"] = f"нет скила с текстом напоминания ({SKILL_SRC})"
 
-    if env_file.exists():
+    api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
+    if copy_env and env_file.exists():
         shutil.copyfile(env_file, home / ".env")
         os.chmod(home / ".env", 0o600)
         notes["env_copied"] = True
-    else:
-        api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
-        if api_key:
+    elif api_key:
+        if copy_env:
             (home / ".env").write_text(f"DEEPSEEK_API_KEY={api_key}\n", encoding="utf-8")
             os.chmod(home / ".env", 0o600)
             notes["env_copied"] = True
-            notes["env_source"] = "DEEPSEEK_API_KEY"
-        else:
-            notes["env_warning"] = f"нет {env_file}: прогон упадёт без ключей"
+        notes["env_source"] = "DEEPSEEK_API_KEY"
+    else:
+        notes["env_warning"] = f"нет {env_file}: прогон упадёт без ключей"
 
     if arm == "skill":
         notes["skill_sha256"] = install_skill(home)
@@ -511,7 +512,7 @@ def main() -> int:
     ap.add_argument("--profile", default="deepseek",
                     help="профиль модели из bench/model-profiles/*.json (по умолчанию deepseek)")
     ap.add_argument("--n", type=int, default=1, help="номер повтора")
-    ap.add_argument("--timeout", type=int, default=3600, help="предел на прогон агента, с")
+    ap.add_argument("--timeout", type=int, default=1800, help="предел на прогон агента, с")
     ap.add_argument("--dry-run", action="store_true", help="собрать стенд, но агента не запускать")
     ap.add_argument("--no-sandbox", action="store_true", help="без sandbox-exec (только отладка)")
     ap.add_argument("--isolation", choices=["auto", "sandbox-exec", "container", "none"], default="auto",
@@ -562,11 +563,49 @@ def main() -> int:
         return 2
     run_dir.mkdir(parents=True)
     state_dir.mkdir(parents=True, exist_ok=True)
+    # Родители должны быть проходимы для judge/grader при container-режиме.
+    for p in (state_dir.parent, state_dir, run_dir.parent, run_dir):
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            os.chmod(p, 0o755)
+        except OSError:
+            pass
+    # judge пишет verdict.json в run_dir.
+    os.chmod(run_dir, 0o777 if args.grader_user else 0o755)
+
+    isolation = args.isolation
+    if isolation == "auto":
+        if args.no_sandbox:
+            isolation = "none"
+        elif platform.system() == "Darwin":
+            isolation = "sandbox-exec"
+        else:
+            isolation = "none"
+    sandboxed = isolation == "sandbox-exec"
 
     prompt = (task_dir / "TASK.md").read_text(encoding="utf-8")
     notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc",
-                       profile, project)
+                       profile, project, copy_env=(isolation != "container"))
+    # mkdir(parents=True) наследует umask 077 (entrypoint контейнера): агенту нужен
+    # traverse в родитель каталога дома, иначе hermes не сможет прочитать ~/.env.
+    for p in (home.parent, project.parent):
+        try:
+            p.mkdir(parents=True, exist_ok=True)
+            os.chmod(p, 0o755)
+        except OSError:
+            pass
     build_project(project, task_dir / "seed", FIXTURES)
+    if args.agent_user:
+        import pwd
+        pw = pwd.getpwnam(args.agent_user)
+        for base in (home, project):
+            for root_dir, dirs, files in os.walk(base):
+                os.chown(root_dir, pw.pw_uid, pw.pw_gid)
+                for name in dirs + files:
+                    try:
+                        os.chown(os.path.join(root_dir, name), pw.pw_uid, pw.pw_gid)
+                    except OSError:
+                        pass
 
     meta: dict = {
         "task": args.task,
@@ -584,7 +623,7 @@ def main() -> int:
         "project": str(project),
         # Что именно мерили: хеши фикстур, задачи, судьи, плагина и харнесса.
         # Без них прогон на изменённом стенде неотличим от свежего (см. bench_hash.py).
-        "bench_hashes": compute_bench_hashes(args.task, args.profile),
+        "bench_hashes": compute_bench_hashes(args.task, args.profile, isolation=isolation, grader_path=grader_path),
         **notes,
     }
 
@@ -596,16 +635,6 @@ def main() -> int:
         cmd += ["--skills", SKILL_NAME]
     meta["skill_preloaded"] = args.arm == "skill"
     meta["command"] = " ".join(cmd[:2] + ["<TASK.md>"] + cmd[3:])
-
-    isolation = args.isolation
-    if isolation == "auto":
-        if args.no_sandbox:
-            isolation = "none"
-        elif platform.system() == "Darwin":
-            isolation = "sandbox-exec"
-        else:
-            isolation = "none"
-    sandboxed = isolation == "sandbox-exec"
     meta["isolation"] = isolation
     if args.agent_user:
         meta["agent_user"] = args.agent_user
@@ -690,7 +719,7 @@ def main() -> int:
     # Судья считает ответы, но тоже может зависнуть: без_limits не означает «без таймаута».
     # Ограничение то же, что у агента, иначе один зависший grader держит всю серию.
     grader_project = project
-    if isolation == "container" and not args.dry_run:
+    if isolation == "container":
         # Агент уже остановлен; оцениваем снимок, чтобы хвостовые процессы/записи не меняли вход grader’а.
         grader_project = state_dir / "project_ro"
         if grader_project.exists():
@@ -698,7 +727,9 @@ def main() -> int:
 
         shutil.copytree(project, grader_project, symlinks=True,
                         ignore=shutil.ignore_patterns("__pycache__", "*.pyc"))
+        os.chmod(grader_project, 0o755)
         for root, dirs, files in os.walk(grader_project):
+            os.chmod(root, 0o755)
             for name in dirs:
                 try:
                     os.chmod(os.path.join(root, name), 0o755)
@@ -738,7 +769,7 @@ def main() -> int:
 
     # Агент видел стенд на старте, судья читает файлы на финише: правка между
     # ними делает вердикт несравнимым с прогоном. Дрейф виден в meta и обнуляет зачёт.
-    drift = bench_hash_drift(meta.get("bench_hashes"), compute_bench_hashes(args.task, args.profile))
+    drift = bench_hash_drift(meta.get("bench_hashes"), compute_bench_hashes(args.task, args.profile, isolation=isolation, grader_path=grader_path))
     if drift:
         meta["bench_hash_drift"] = drift
         if not args.dry_run and meta.get("valid") is not False:
@@ -748,7 +779,13 @@ def main() -> int:
     diff = sh(["git", "status", "--porcelain"], cwd=project)
     meta["changed_files"] = [line[3:] for line in (diff.stdout or "").splitlines() if line.strip()]
     meta["finished_at"] = time.strftime("%Y-%m-%dT%H:%M:%S")
-    (state_dir / "meta.json").write_text(json.dumps(meta, ensure_ascii=False, indent=2), encoding="utf-8")
+    meta_text = json.dumps(meta, ensure_ascii=False, indent=2)
+    (state_dir / "meta.json").write_text(meta_text, encoding="utf-8")
+    # Docker mode: state_dir может быть в volume (не виден хосту), а run_dir примонтирован.
+    try:
+        (run_dir / "meta.json").write_text(meta_text, encoding="utf-8")
+    except OSError:
+        pass
 
     agent_label = meta.get("agent") or f"exit {meta.get('agent_exit')}"
     try:

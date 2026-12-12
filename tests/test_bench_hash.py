@@ -9,6 +9,7 @@
 from __future__ import annotations
 
 import json
+import os
 import sys
 import tempfile
 import unittest
@@ -147,6 +148,64 @@ class ClassifyRunTest(unittest.TestCase):
         self.assertEqual(status, "no-meta")
 
 
+class EnvironmentMetaTest(unittest.TestCase):
+    def test_environment_meta_reads_env(self) -> None:
+        env = {
+            "BENCH_ISOLATION": "container",
+            "BENCH_IMAGE_DIGEST": "sha256:abc",
+            "BENCH_HERMES_REF": "deadbeef",
+        }
+        with mock.patch.dict("os.environ", env, clear=False):
+            meta = bench_hash.environment_meta()
+        self.assertEqual(meta["isolation"], "container")
+        self.assertEqual(meta["image_digest"], "sha256:abc")
+        self.assertEqual(meta["hermes_ref"], "deadbeef")
+
+    def test_isolation_override_wins(self) -> None:
+        with mock.patch.dict("os.environ", {"BENCH_ISOLATION": "none"}, clear=False):
+            meta = bench_hash.environment_meta(isolation="container")
+        self.assertEqual(meta["isolation"], "container")
+
+    def test_compute_bench_hashes_records_env(self) -> None:
+        env = {
+            "BENCH_ISOLATION": "container",
+            "BENCH_IMAGE_DIGEST": "sha256:abc",
+            "BENCH_HERMES_REF": "deadbeef",
+        }
+        with mock.patch.dict("os.environ", env, clear=False):
+            prov = bench_hash.compute_bench_hashes("schedule-sync", "deepseek")
+        self.assertEqual(prov["isolation"], "container")
+        self.assertEqual(prov["image_digest"], "sha256:abc")
+        self.assertEqual(prov["hermes_ref"], "deadbeef")
+
+    def test_compute_bench_hashes_isolation_override(self) -> None:
+        clean = {k: v for k, v in os.environ.items()
+                 if k not in ("BENCH_ISOLATION", "BENCH_IMAGE_DIGEST", "BENCH_HERMES_REF", "HERMES_REF")}
+        with mock.patch.dict("os.environ", clean, clear=True):
+            prov = bench_hash.compute_bench_hashes("schedule-sync", "deepseek", isolation="sandbox-exec")
+        self.assertEqual(prov["isolation"], "sandbox-exec")
+
+    def test_drift_detects_env_mismatch_when_expected_has_it(self) -> None:
+        expected = sample_bench_hashes(isolation="container", image_digest="sha256:abc",
+                                       hermes_ref="deadbeef")
+        same = sample_bench_hashes(isolation="container", image_digest="sha256:abc",
+                                   hermes_ref="deadbeef")
+        self.assertEqual(bench_hash.bench_hash_drift(same, expected), [])
+        other = sample_bench_hashes(isolation="none", image_digest="sha256:abc",
+                                    hermes_ref="deadbeef")
+        self.assertEqual(bench_hash.bench_hash_drift(other, expected), ["isolation"])
+        missing = sample_bench_hashes()
+        self.assertEqual(bench_hash.bench_hash_drift(missing, expected),
+                         ["isolation", "image_digest", "hermes_ref"])
+
+    def test_drift_ignores_env_when_expected_has_no_env(self) -> None:
+        # обратная совместимость: старый манифест без env-полей
+        expected = sample_bench_hashes()
+        got = sample_bench_hashes(isolation="container", image_digest="sha256:abc",
+                                  hermes_ref="deadbeef")
+        self.assertEqual(bench_hash.bench_hash_drift(got, expected), [])
+
+
 class ManifestTest(unittest.TestCase):
     def test_roundtrip_and_drift_detection(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -171,6 +230,26 @@ class ManifestTest(unittest.TestCase):
                 resolved = bench_hash.resolve_expected("deepseek", ["schedule-sync"])
                 self.assertEqual(resolved["drift_tasks"], ["schedule-sync"])
                 self.assertEqual(resolved["expected"]["schedule-sync"]["fixture_sha256"], "f" * 64)
+
+    def test_manifest_records_env_fields(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            runs = Path(tmp)
+            env = {
+                "BENCH_ISOLATION": "container",
+                "BENCH_IMAGE_DIGEST": "sha256:img",
+                "BENCH_HERMES_REF": "ref123",
+            }
+            with mock.patch.object(bench_hash, "RUNS", runs), \
+                    mock.patch.dict("os.environ", env, clear=False):
+                path = bench_hash.write_manifest("deepseek")
+                manifest = json.loads(path.read_text(encoding="utf-8"))
+            self.assertEqual(manifest["isolation"], "container")
+            self.assertEqual(manifest["image_digest"], "sha256:img")
+            self.assertEqual(manifest["hermes_ref"], "ref123")
+            for task_hashes in manifest["hashes_by_task"].values():
+                self.assertEqual(task_hashes["isolation"], "container")
+                self.assertEqual(task_hashes["image_digest"], "sha256:img")
+                self.assertEqual(task_hashes["hermes_ref"], "ref123")
 
     def test_corrupt_manifest_is_error_not_silence(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:

@@ -31,6 +31,7 @@ TASKS = ("schedule-sync", "spbu-timetable-bot")
 SCHEMA = 1
 HASH_FIELDS = ("fixture_sha256", "task_sha256", "grader_sha256",
                "plugin_sha256", "harness_sha256")
+ENV_FIELDS = ("isolation", "image_digest", "hermes_ref")
 _SKIP_DIRS = {"__pycache__"}
 _SKIP_SUFFIXES = {".pyc"}
 
@@ -106,19 +107,20 @@ def _git() -> tuple[str | None, bool]:
     return head or None, bool(status.stdout.strip()) if status.returncode == 0 else False
 
 
-def compute_bench_hashes(task: str, profile: str) -> dict[str, Any]:
+def compute_bench_hashes(task: str, profile: str, *, isolation: str | None = None,
+                         grader_path: Path | None = None) -> dict[str, Any]:
     """Хеши стенда для пары задача/профиль в момент вызова.
 
     `harness_sha256` покрывает только то, что исполняется под агентом:
     `run.py`, этот модуль, шаблон дома и профиль модели. Правки валидатора,
     агрегатора и документации прогоны не инвалидируют.
     """
-    grader = BENCH / "tasks" / task / "grader.py"
+    grader = grader_path or (BENCH / "tasks" / task / "grader.py")
     harness = _hash_files([BENCH / "run.py", BENCH / "bench_hash.py",
                            BENCH / "home-template" / "config.yaml.tmpl",
                            BENCH / "model-profiles" / f"{profile}.json"])
     commit, dirty = _git()
-    return {
+    data = {
         "schema": SCHEMA,
         "fixture_sha256": _tree_sha256(BENCH / "fixtures"),
         "task_sha256": _task_sha256(task),
@@ -130,6 +132,10 @@ def compute_bench_hashes(task: str, profile: str) -> dict[str, Any]:
         "python_version": platform.python_version(),
         "platform": f"{platform.system()} {platform.machine()}",
     }
+    for key, value in environment_meta(isolation=isolation).items():
+        if value:
+            data[key] = value
+    return data
 
 
 def bench_hash_drift(meta_hashes: Any, expected: dict[str, Any] | None) -> list[str]:
@@ -144,7 +150,13 @@ def bench_hash_drift(meta_hashes: Any, expected: dict[str, Any] | None) -> list[
         return ["missing"]
     if meta_hashes.get("schema") != expected.get("schema", SCHEMA):
         return ["schema"]
-    return [field for field in HASH_FIELDS if meta_hashes.get(field) != expected.get(field)]
+    drift = [field for field in HASH_FIELDS if meta_hashes.get(field) != expected.get(field)]
+    # Среда (container/host, image, hermes) сравнивается только если ожидаемое её задаёт.
+    for field in ENV_FIELDS:
+        want = expected.get(field)
+        if want and meta_hashes.get(field) != want:
+            drift.append(field)
+    return drift
 
 
 def bench_hash_problems(meta_hashes: Any, expected: dict[str, Any] | None) -> list[str]:
@@ -191,14 +203,15 @@ def manifest_hashes(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
     return {task: prov for task, prov in by_task.items() if isinstance(prov, dict)}
 
 
-def resolve_expected(profile: str, tasks: list[str] | tuple[str, ...]) -> dict[str, Any]:
+def resolve_expected(profile: str, tasks: list[str] | tuple[str, ...],
+                     *, isolation: str | None = None) -> dict[str, Any]:
     """Ожидаемые хеши стенда по задачам: манифест серии, если есть, иначе текущий стенд.
 
     Возвращает `expected` (по нему сверяются прогоны), `current` (пересчитанный
     сейчас), `manifest`, `manifest_error` и `drift_tasks` — задачи, где текущий
     стенд уже разошёлся с манифестом.
     """
-    current = {task: compute_bench_hashes(task, profile) for task in tasks}
+    current = {task: compute_bench_hashes(task, profile, isolation=isolation) for task in tasks}
     manifest, error = load_manifest(profile)
     if error or manifest is None:
         return {"expected": current, "current": current, "manifest": manifest,
@@ -211,14 +224,22 @@ def resolve_expected(profile: str, tasks: list[str] | tuple[str, ...]) -> dict[s
             "manifest_error": None, "drift_tasks": drift}
 
 
-def write_manifest(profile: str) -> Path:
+def environment_meta(*, isolation: str | None = None) -> dict[str, str | None]:
+    return {
+        "isolation": isolation or os.environ.get("BENCH_ISOLATION") or None,
+        "image_digest": os.environ.get("BENCH_IMAGE_DIGEST") or None,
+        "hermes_ref": os.environ.get("BENCH_HERMES_REF") or os.environ.get("HERMES_REF") or None,
+    }
+
+
+def write_manifest(profile: str, *, isolation: str | None = None) -> Path:
     """Зафиксировать текущий стенд как манифест серии профиля.
 
     Хеши стенда пишутся по всем задачам, а не только по запускаемым:
     серия может расширяться (пилоты `1` → полные `1-10`) без смены манифеста.
     """
     path = manifest_path(profile)
-    frozen = {task: compute_bench_hashes(task, profile) for task in TASKS}
+    frozen = {task: compute_bench_hashes(task, profile, isolation=isolation) for task in TASKS}
     sample = next(iter(frozen.values()))
     data = {
         "schema": SCHEMA,
@@ -228,6 +249,9 @@ def write_manifest(profile: str) -> Path:
         "git_dirty": sample.get("git_dirty"),
         "hashes_by_task": frozen,
     }
+    for key, value in environment_meta(isolation=isolation).items():
+        if value:
+            data[key] = value
     path.parent.mkdir(parents=True, exist_ok=True)
     tmp = path.with_suffix(".tmp")
     tmp.write_text(json.dumps(data, ensure_ascii=False, indent=2) + "\n", encoding="utf-8")

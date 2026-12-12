@@ -65,6 +65,12 @@ def classify_run(task: str, run_name: str, expected: dict | None) -> tuple[str, 
     home = STATE_ROOT / "homes" / task / run_name
     if not (run_dir.exists() or meta_path.parent.exists() or home.exists()):
         return "missing", ""
+    # В docker-режиме state/meta живут в volume, а run_dir примонтирован на хост:
+    # run.py дублирует meta.json в run_dir для host-оркестрации.
+    if not meta_path.is_file():
+        fallback = run_dir / "meta.json"
+        if fallback.is_file():
+            meta_path = fallback
     try:
         meta = json.loads(meta_path.read_text(encoding="utf-8"))
     except (OSError, json.JSONDecodeError):
@@ -88,23 +94,42 @@ def existing(task: str, run_name: str, expected: dict | None = None) -> tuple[bo
 
 def launch(task: str, arm: str, repeat: int, profile: str, timeout: int,
            isolation: str = "auto", agent_user: str = "", grader_app_user: str = "",
-           grader_app_group: str = "", grader_user: str = "") -> tuple[str, int]:
+           grader_app_group: str = "", grader_user: str = "",
+           docker_compose: str = "") -> tuple[str, int]:
     run_name = f"{profile}-{arm}-{repeat:02d}"
     log_dir = RUNS / "series"
     log_dir.mkdir(parents=True, exist_ok=True)
     log_path = log_dir / f"{task}-{run_name}.log"
-    cmd = [sys.executable, str(BENCH / "run.py"), "--task", task, "--arm", arm,
-           "--n", str(repeat), "--profile", profile, "--timeout", str(timeout)]
+    run_py = str(BENCH / "run.py")
+    py = sys.executable
+    if docker_compose:
+        run_py = "bench/run.py"
+        py = "python3"
+        if isolation == "auto":
+            isolation = "container"
+        if not agent_user:
+            agent_user = "agent"
+        if not grader_app_user:
+            grader_app_user = "app"
+        # grader запускается root'ом: он должен делать setpriv для app_user.
+        # (запуск grader'а как non-root ломает drop to app_user: setresuid EPERM).
+    run_cmd = [py, run_py, "--task", task, "--arm", arm,
+               "--n", str(repeat), "--profile", profile, "--timeout", str(timeout)]
     if isolation and isolation != "auto":
-        cmd += ["--isolation", isolation]
+        run_cmd += ["--isolation", isolation]
     if agent_user:
-        cmd += ["--agent-user", agent_user]
+        run_cmd += ["--agent-user", agent_user]
     if grader_app_user:
-        cmd += ["--grader-app-user", grader_app_user]
+        run_cmd += ["--grader-app-user", grader_app_user]
     if grader_app_group:
-        cmd += ["--grader-app-group", grader_app_group]
+        run_cmd += ["--grader-app-group", grader_app_group]
     if grader_user:
-        cmd += ["--grader-user", grader_user]
+        run_cmd += ["--grader-user", grader_user]
+    if docker_compose:
+        cmd = ["docker", "compose", "-f", docker_compose, "run", "--rm", "--no-deps",
+               "runner"] + run_cmd
+    else:
+        cmd = run_cmd
     with log_path.open("w", encoding="utf-8") as log:
         log.write("$ " + " ".join(cmd) + "\n\n")
         log.flush()
@@ -120,12 +145,13 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arms", default=",".join(ARMS), help="через запятую")
     ap.add_argument("--repeats", type=repeats, default=repeats("1-10"))
     ap.add_argument("--jobs", type=int, default=4, help="сколько прогонов одновременно")
-    ap.add_argument("--timeout", type=int, default=3600, help="предел на прогон агента, с")
+    ap.add_argument("--timeout", type=int, default=1800, help="предел на прогон агента, с")
     ap.add_argument("--isolation", choices=["auto", "sandbox-exec", "container", "none"], default="auto")
     ap.add_argument("--agent-user", default="")
     ap.add_argument("--grader-app-user", default="")
     ap.add_argument("--grader-app-group", default="")
     ap.add_argument("--grader-user", default="")
+    ap.add_argument("--docker-compose", default="", help="путь к compose.yaml: один прогон = один docker compose run с хоста")
     ap.add_argument("--dry-run", action="store_true", help="только показать план")
     args = ap.parse_args(argv)
 
@@ -137,7 +163,22 @@ def main(argv: list[str] | None = None) -> int:
     if args.jobs < 1:
         ap.error("--jobs должно быть положительным")
 
-    resolved = resolve_expected(args.profile, tasks)
+    manifest_isolation = "container" if args.docker_compose else (args.isolation if args.isolation != "auto" else None)
+    if manifest_isolation:
+        os.environ.setdefault("BENCH_ISOLATION", manifest_isolation)
+    if args.docker_compose:
+        # Образ сам несёт HERMES_REF (Dockerfile ENV), но манифест пишется на хосте:
+        # подхватываем ref из Dockerfile, чтобы манифест фиксировал ту же среду.
+        if not os.environ.get("BENCH_HERMES_REF") and not os.environ.get("HERMES_REF"):
+            dockerfile = BENCH / "docker" / "Dockerfile"
+            try:
+                for line in dockerfile.read_text(encoding="utf-8").splitlines():
+                    if line.startswith("ARG HERMES_REF="):
+                        os.environ.setdefault("BENCH_HERMES_REF", line.split("=", 1)[1].strip())
+                        break
+            except OSError:
+                pass
+    resolved = resolve_expected(args.profile, tasks, isolation=manifest_isolation)
     if resolved["manifest_error"]:
         print(resolved["manifest_error"])
         return 2
@@ -177,7 +218,7 @@ def main(argv: list[str] | None = None) -> int:
         return 0
 
     if resolved["manifest"] is None:
-        manifest = write_manifest(args.profile)
+        manifest = write_manifest(args.profile, isolation=manifest_isolation)
         print(f"манифест серии: {manifest}")
 
     failed: list[str] = []
@@ -186,7 +227,7 @@ def main(argv: list[str] | None = None) -> int:
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(launch, task, arm, repeat, args.profile, args.timeout,
                                args.isolation, args.agent_user, args.grader_app_user,
-                               args.grader_app_group, args.grader_user):
+                               args.grader_app_group, args.grader_user, args.docker_compose):
                    (task, arm, repeat) for task, arm, repeat in missing}
         for future in as_completed(futures):
             task, arm, repeat = futures[future]
