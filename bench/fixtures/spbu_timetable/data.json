@@ -1,21 +1,46 @@
 {
   "fields": [
-    {"code": "MATH", "name": "Mathematics and Mechanics"},
-    {"code": "PHYS", "name": "Physics"}
+    {
+      "code": "MATH",
+      "name": "Mathematics and Mechanics"
+    },
+    {
+      "code": "PHYS",
+      "name": "Physics"
+    },
+    {
+      "code": "AMCP",
+      "name": "Applied Mathematics and Control Processes"
+    }
   ],
   "programs": {
     "MATH": [
       {
         "id": "19912",
         "name": "Mathematical Software and Administration of Information Systems",
-        "groups": ["455639", "455614"]
+        "groups": [
+          "455639",
+          "455614",
+          "455640"
+        ]
       }
     ],
     "PHYS": [
       {
         "id": "12345",
         "name": "Physics",
-        "groups": ["500001"]
+        "groups": [
+          "500001"
+        ]
+      }
+    ],
+    "AMCP": [
+      {
+        "id": "90000",
+        "name": "Applied Mathematics",
+        "groups": [
+          "399999"
+        ]
       }
     ]
   },
@@ -31,7 +56,8 @@
           "subject": "Basics of algorithmization and data structures",
           "kind": "lecture",
           "room": "10-ya liniya V.O. 31-33, letter A, 87",
-          "educator": "Tsvetkov A."
+          "educator": "Tsvetkov A.",
+          "is_cancelled": false
         },
         {
           "date": "2027-01-14",
@@ -39,7 +65,8 @@
           "subject": "Modern programming languages - Java",
           "kind": "practice",
           "room": "10-ya liniya V.O. 31-33, letter A, 9",
-          "educator": "Ivanov I."
+          "educator": "Ivanov I.",
+          "is_cancelled": false
         },
         {
           "date": "2027-01-16",
@@ -47,7 +74,36 @@
           "subject": "Computer networks",
           "kind": "lecture",
           "room": "Botanicheskaya 17",
-          "educator": "Petrov P."
+          "educator": "Petrov P.",
+          "is_cancelled": false
+        },
+        {
+          "date": "2027-01-13",
+          "time": "14:00–15:30",
+          "subject": "Philosophy",
+          "kind": "lecture",
+          "room": "Universitetskaya emb. 7-9-11, 101",
+          "educator": "Sokolov S.",
+          "is_cancelled": false
+        },
+        {
+          "date": "2027-01-13",
+          "time": "10:00–11:30",
+          "subject": "Physical training",
+          "kind": "practice",
+          "room": "Sport complex",
+          "educator": "Coach K.",
+          "is_cancelled": false
+        },
+        {
+          "date": "2027-01-15",
+          "time": "09:00–10:30",
+          "subject": "English language",
+          "kind": "practice",
+          "room": "Universitetskaya emb. 7-9-11, 204",
+          "educator": "Smith J.",
+          "is_cancelled": true,
+          "cancelled_reason": "teacher ill"
         }
       ]
     },
@@ -78,6 +134,38 @@
           "kind": "lecture",
           "room": "Ulyanovskaya 1",
           "educator": "Fedorov F."
+        }
+      ]
+    },
+    "455640": {
+      "field": "MATH",
+      "program": "19912",
+      "name": "Математическое обеспечение и администрирование информационных систем В1.1028.2025 (group 2)",
+      "events": [
+        {
+          "date": "2027-01-12",
+          "time": "10:00–11:30",
+          "subject": "Basics of algorithmization and data structures",
+          "kind": "lecture",
+          "room": "10-ya liniya V.O. 31-33, letter A, 87",
+          "educator": "Tsvetkov A.",
+          "is_cancelled": false
+        }
+      ]
+    },
+    "399999": {
+      "field": "AMCP",
+      "program": "90000",
+      "name": "Applied Mathematics group",
+      "events": [
+        {
+          "date": "2027-01-12",
+          "time": "10:00–11:30",
+          "subject": "Calculus",
+          "kind": "lecture",
+          "room": "Somewhere",
+          "educator": "X.",
+          "is_cancelled": false
         }
       ]
     }

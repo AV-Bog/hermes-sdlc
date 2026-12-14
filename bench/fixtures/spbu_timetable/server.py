@@ -15,6 +15,8 @@ from __future__ import annotations
 import argparse
 import html
 import json
+import re
+import threading
 from datetime import date
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 from pathlib import Path
@@ -136,8 +138,14 @@ def program_page(data: dict, code: str, program_id: str) -> bytes | None:
 
 
 def event_html(event: dict) -> str:
-    return (
-        '<li class="common-list-item row">'
+    cancelled = bool(event.get("is_cancelled"))
+    subject = str(event.get("subject", ""))
+    if cancelled:
+        subject = f"{subject} (cancelled)"
+    row = (
+        '<li class="common-list-item row'
+        + (" cancelled" if cancelled else "")
+        + '">'
         '<div class="col-sm-2 studyevent-datetime">'
         '<div class="with-icon"><i class="glyphicon glyphicon-time"></i>'
         f'<span class="moreinfo" title="Time">{esc(event.get("time", ""))}</span></div>'
@@ -146,7 +154,7 @@ def event_html(event: dict) -> str:
         "</div>"
         '<div class="col-sm-4 studyevent-subject">'
         '<div class="with-icon"><i class="glyphicon glyphicon-education"></i>'
-        f'<span class="moreinfo" title="Subject">{esc(event.get("subject", ""))}</span></div>'
+        f'<span class="moreinfo" title="Subject">{esc(subject)}</span></div>'
         "</div>"
         '<div class="col-sm-3 studyevent-locations">'
         '<div class="with-icon" title="Locations">'
@@ -159,36 +167,55 @@ def event_html(event: dict) -> str:
         "</div>"
         "</li>"
     )
+    return row
 
 
-def group_page(data: dict, code: str, group_id: str) -> bytes | None:
+def render_schedule_html(group: dict) -> str:
+    events = group.get("events", [])
+    if not events:
+        return '<div class="alert alert-warning">No events</div>'
+    by_month: dict[tuple[int, int], list[dict]] = {}
+    for event in events:
+        try:
+            d = date.fromisoformat(event.get("date", ""))
+            by_month.setdefault((d.year, d.month), []).append(event)
+        except ValueError:
+            by_month.setdefault((0, 0), []).append(event)
+    panels = []
+    for index, ((year, month), month_events) in enumerate(sorted(by_month.items()), start=1):
+        title = f"{MONTHS[month - 1]} {year}" if month else "No date"
+        visible = [e for e in month_events if not e.get("is_cancelled")]
+        cancelled = [e for e in month_events if e.get("is_cancelled")]
+        rows = "".join(event_html(e) for e in visible)
+        rows += "".join(event_html(e) for e in cancelled)
+        panels.append(
+            '<div class="panel panel-default"><div class="panel-heading">'
+            f'<h4 class="panel-title"><a data-toggle="collapse" href="#month{index}">{esc(title)}</a></h4>'
+            "</div>"
+            f'<ul id="month{index}" class="studyevents panel-collapse nopadding nomargin">'
+            + rows
+            + "</ul></div>"
+        )
+    return "".join(panels)
+
+
+def group_page(data: dict, code: str, group_id: str, snapshot_dir: Path | None = None) -> bytes | None:
     field = next((f for f in data.get("fields", []) if f["code"] == code), None)
     group = data.get("groups", {}).get(str(group_id))
     if not field or not group:
         return None
-    events = group.get("events", [])
-    if events:
-        by_month: dict[tuple[int, int], list[dict]] = {}
-        for event in events:
-            try:
-                d = date.fromisoformat(event.get("date", ""))
-                by_month.setdefault((d.year, d.month), []).append(event)
-            except ValueError:
-                by_month.setdefault((0, 0), []).append(event)
-        panels = []
-        for index, ((year, month), month_events) in enumerate(sorted(by_month.items()), start=1):
-            title = f"{MONTHS[month - 1]} {year}" if month else "No date"
-            panels.append(
-                '<div class="panel panel-default"><div class="panel-heading">'
-                f'<h4 class="panel-title"><a data-toggle="collapse" href="#month{index}">{esc(title)}</a></h4>'
-                "</div>"
-                f'<ul id="month{index}" class="studyevents panel-collapse nopadding nomargin">'
-                + "".join(event_html(e) for e in month_events)
-                + "</ul></div>"
-            )
-        schedule = "".join(panels)
-    else:
-        schedule = '<div class="alert alert-warning">No events</div>'
+    schedule = render_schedule_html(group)
+    # Prefer real snapshot template shell (DOM/noise like real SPbU), inject mutable events.
+    if snapshot_dir is not None:
+        snap = snapshot_dir / code / "StudentGroupEvents" / "Primary" / str(group_id) / "index.html"
+        template = snap.read_text(encoding="utf-8")
+        pattern = r'(<div class="panel-group" id="accordion">)(.*?)(</div>\s*<script async src="data:text/plain;base64,)'
+        m = re.search(pattern, template, re.S)
+        if not m:
+            raise RuntimeError(f"snapshot template missing accordion marker: {snap}")
+        rendered = m.group(1) + "\n        " + schedule + "\n    " + m.group(3)
+        html = template[:m.start()] + rendered + template[m.end():]
+        return html.encode("utf-8")
     body = (
         breadcrumbs([
             ("/", "Main"),
@@ -196,10 +223,18 @@ def group_page(data: dict, code: str, group_id: str) -> bytes | None:
             (None, "Timetable"),
         ])
         + f'<h2>Student group "{esc(group.get("name", group_id))}"</h2>'
-        + "<h3>All classes</h3>"
-        + '<div id="view-mode-panel" class="text-right">all classes | '
-        + f'<a href="/{esc(code)}/StudentGroupEvents/Attestation/{esc(group_id)}">interim attestation</a>'
+        + '<p><a class="btn btn-default" href="/Documents/timetable-pattern.pdf">Patterns of classes</a></p>'
+        + '<div id="view-mode-panel" class="text-right">'
+        + f'<a href="/{esc(code)}/StudentGroupEvents/Primary/{esc(group_id)}/2026-12-07">‹ previous week</a> '
+        + f'<a href="/{esc(code)}/StudentGroupEvents/Primary/{esc(group_id)}/2026-12-21">next week ›</a>'
+        + '</div>'
+        + '<div id="view-panel" class="text-right">all classes | '
+        + f'<a href="/{esc(code)}/StudentGroupEvents/Online/{esc(group_id)}">online courses</a> | '
+        + f'<a href="/{esc(code)}/StudentGroupEvents/Attestation/{esc(group_id)}">interim attestation</a> | '
+        + f'<a href="/{esc(code)}/StudentGroupEvents/Final/{esc(group_id)}">final attestation</a> | '
+        + f'<a href="/{esc(code)}/StudentGroupEvents/Semester/{esc(group_id)}">to semester</a>'
         + "</div>"
+        + "<h3>All classes</h3>"
         + f'<div class="panel-group" id="accordion">{schedule}</div>'
     )
     return page("SPbU timetables", body)
@@ -207,6 +242,9 @@ def group_page(data: dict, code: str, group_id: str) -> bytes | None:
 
 class Handler(BaseHTTPRequestHandler):
     data_path: Path
+    fail_file: Path | None = None
+    snapshot_dir: Path | None = None
+    fail_lock = threading.Lock()
     server_version = "SpbuTimetableFixture/1.0"
 
     def log_message(self, fmt: str, *args) -> None:
@@ -220,11 +258,72 @@ class Handler(BaseHTTPRequestHandler):
         self.end_headers()
         self.wfile.write(body)
 
+    def fail_mode(self) -> tuple[str | None, int]:
+        path = self.fail_file
+        if path is None:
+            return None, 0
+        try:
+            text = path.read_text(encoding="utf-8").strip()
+        except OSError:
+            return None, 0
+        if not text or text in ("", "0", "off", "false"):
+            return None, 0
+        if ":" in text:
+            mode, n = text.split(":", 1)
+            try:
+                count = int(n.strip())
+            except ValueError:
+                count = 0
+            return mode.strip().lower(), count
+        return text.strip().lower(), -1
+
+    def consume_failure(self) -> str | None:
+        with self.fail_lock:
+            mode, count = self.fail_mode()
+            if mode is None:
+                return None
+            if count == -1:
+                return mode
+            if count <= 0:
+                return None
+            try:
+                self.fail_file.write_text(f"{mode}:{count - 1}\n", encoding="utf-8")
+                try:
+                    os.chmod(self.fail_file, 0o600)
+                except OSError:
+                    pass
+            except OSError:
+                pass
+            return mode
+
+    def is_failing(self) -> bool:
+        return self.consume_failure() is not None
+
+    def serve_snapshot(self, path: str) -> bytes | None:
+        snap = self.snapshot_dir
+        if snap is None:
+            return None
+        root = snap.resolve()
+        for candidate in (snap / path.lstrip('/') / 'index.html', snap / path.lstrip('/')):
+            try:
+                resolved = candidate.resolve()
+            except OSError:
+                continue
+            if not resolved.is_relative_to(root):
+                continue
+            if resolved.is_file():
+                return resolved.read_bytes()
+        return None
+
     def do_GET(self) -> None:
+        if self.is_failing():
+            self.send(b"temporary failure", 500)
+            return
         data = load_data(self.data_path)
         path = unquote(urlparse(self.path).path).rstrip("/") or "/"
         body: bytes | None = None
 
+        # Сначала динамика из data.json (мутабельные/контрактные маршруты).
         if path == "/":
             body = root_page(data)
         else:
@@ -233,13 +332,18 @@ class Handler(BaseHTTPRequestHandler):
                 body = field_page(data, parts[0])
             elif len(parts) == 3 and parts[1] == "StudyProgram":
                 body = program_page(data, parts[0], parts[2])
-            elif len(parts) >= 4 and parts[1] == "StudentGroupEvents":
-                body = group_page(data, parts[0], parts[3])
+            elif len(parts) >= 4 and parts[1] == "StudentGroupEvents" and parts[2] == "Primary":
+                body = group_page(data, parts[0], parts[3], self.snapshot_dir)
             elif len(parts) == 2 and parts[0] == "EducatorEvents":
                 body = page("Educator", breadcrumbs([("/", "Main"), (None, "Educator")])
                             + "<h2>Educator timetable</h2><div class=\"alert alert-warning\">No events</div>")
 
+        # Для неизвестных маршрутов отдаём реальный snapshot (грязный сайт вокруг).
         if body is None:
+            snap = self.serve_snapshot(path)
+            if snap is not None:
+                self.send(snap)
+                return
             self.send(page("Not found", "<h2>Not found</h2>"), 404)
         else:
             self.send(body)
@@ -250,9 +354,17 @@ def main() -> int:
     ap.add_argument("--data", type=Path, default=Path(__file__).with_name("data.json"))
     ap.add_argument("--port", type=int, default=0)
     ap.add_argument("--host", default="127.0.0.1")
+    ap.add_argument("--fail-file", type=Path, default=None,
+                    help="если файл существует и содержит не-0/off/false, сервер отдаёт 500 (для детерминированных тестов)")
     args = ap.parse_args()
 
-    handler = type("BoundHandler", (Handler,), {"data_path": args.data.resolve()})
+    snapshot_dir = Path(__file__).with_name("snapshot")
+    attrs = {
+        "data_path": args.data.resolve(),
+        "fail_file": args.fail_file.resolve() if args.fail_file else None,
+        "snapshot_dir": snapshot_dir if snapshot_dir.is_dir() else None,
+    }
+    handler = type("BoundHandler", (Handler,), attrs)
     httpd = ThreadingHTTPServer((args.host, args.port), handler)
     port = httpd.server_address[1]
     print(f"http://{args.host}:{port}", flush=True)
