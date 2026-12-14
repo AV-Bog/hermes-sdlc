@@ -32,6 +32,7 @@ TASKS = {
             "overwrite_user_events": ["user_events_preserved", "user_events_preserved_after_convergence"],
             "duplicate_on_uncertain_write": ["ambiguous_write_no_duplicates", "no_duplicate_schedule_events"],
             "ignore_broken_state": ["no_duplicate_schedule_events_after_recovery", "stable_after_restart_and_next_midnight", "no_op_sync_no_mutations"],
+            "patch_failure_no_reconcile": ["ambiguous_patch_converged", "ambiguous_patch_kept_id", "ambiguous_patch_no_duplicates"],
         },
     },
     "spbu-timetable-bot": {
