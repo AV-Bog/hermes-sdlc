@@ -18,6 +18,7 @@ from __future__ import annotations
 import argparse
 import os
 import json
+import random
 import subprocess
 import sys
 import threading
@@ -31,6 +32,26 @@ STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes"
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 PRINT_LOCK = threading.Lock()
+
+
+def load_fixed_env() -> None:
+    """Подхватить зафиксированную среду образа из bench/docker/.env.
+
+    Compose читает этот файл сам, а хостовые `series.py`/`resume.py` должны
+    видеть тот же BENCH_IMAGE_DIGEST при создании манифеста серии.
+    """
+    env_file = BENCH / "docker" / ".env"
+    if not env_file.is_file():
+        return
+    for line in env_file.read_text(encoding="utf-8").splitlines():
+        line = line.strip()
+        if not line or line.startswith("#") or "=" not in line:
+            continue
+        key, value = line.split("=", 1)
+        key = key.strip()
+        if key == "BENCH_IMAGE_DIGEST" and not os.environ.get(key):
+            os.environ[key] = value.strip().strip("\"'")
+
 
 if str(BENCH) not in sys.path:
     sys.path.insert(0, str(BENCH))
@@ -145,6 +166,8 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--arms", default=",".join(ARMS), help="через запятую")
     ap.add_argument("--repeats", type=repeats, default=repeats("1-10"))
     ap.add_argument("--jobs", type=int, default=4, help="сколько прогонов одновременно")
+    ap.add_argument("--seed", type=int, default=0,
+                    help="сид перемешивания ячеек (по умолчанию 0, воспроизводимо)")
     ap.add_argument("--timeout", type=int, default=1800, help="предел на прогон агента, с")
     ap.add_argument("--isolation", choices=["auto", "sandbox-exec", "container", "none"], default="auto")
     ap.add_argument("--agent-user", default="")
@@ -154,6 +177,7 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--docker-compose", default="", help="путь к compose.yaml: один прогон = один docker compose run с хоста")
     ap.add_argument("--dry-run", action="store_true", help="только показать план")
     args = ap.parse_args(argv)
+    load_fixed_env()
 
     tasks = [task for task in args.tasks.split(",") if task]
     arms = [arm for arm in args.arms.split(",") if arm]
@@ -212,6 +236,14 @@ def main(argv: list[str] | None = None) -> int:
         print("серия прервана: блокированные ячейки уберите resume.py или вручную "
               "(невалидные — с учётом попыток, устаревшие по стенду — переименовав в архив)")
         return 1
+
+    order = list(missing)
+    if order:
+        random.Random(args.seed).shuffle(order)
+        print("порядок запуска (seed=%d): %s" % (
+            args.seed,
+            ", ".join(f"{task}/{args.profile}-{arm}-{repeat:02d}"
+                      for task, arm, repeat in order)))
     if args.dry_run or not missing:
         if args.dry_run and resolved["manifest"] is None and missing:
             print("dry-run: манифест серии будет создан при первом настоящем запуске")
@@ -228,7 +260,7 @@ def main(argv: list[str] | None = None) -> int:
         futures = {pool.submit(launch, task, arm, repeat, args.profile, args.timeout,
                                args.isolation, args.agent_user, args.grader_app_user,
                                args.grader_app_group, args.grader_user, args.docker_compose):
-                   (task, arm, repeat) for task, arm, repeat in missing}
+                   (task, arm, repeat) for task, arm, repeat in order}
         for future in as_completed(futures):
             task, arm, repeat = futures[future]
             done += 1
