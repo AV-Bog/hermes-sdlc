@@ -180,6 +180,17 @@ def hash_fields_equal(left: dict[str, Any] | None, right: dict[str, Any] | None)
     return all(left.get(field) == right.get(field) for field in HASH_FIELDS)
 
 
+def plugin_for_profile(profile: str) -> str:
+    """Плагин для профиля: явное поле profile.json, иначе hermes-sdlc."""
+    path = BENCH / "model-profiles" / f"{profile}.json"
+    try:
+        data = json.loads(path.read_text(encoding="utf-8"))
+    except Exception:
+        return "hermes-sdlc"
+    plugin = data.get("plugin")
+    return plugin if isinstance(plugin, str) and plugin else "hermes-sdlc"
+
+
 def manifest_path(profile: str) -> Path:
     return RUNS / f"series-manifest-{profile}.json"
 
@@ -206,14 +217,15 @@ def manifest_hashes(manifest: dict[str, Any]) -> dict[str, dict[str, Any]]:
 
 
 def resolve_expected(profile: str, tasks: list[str] | tuple[str, ...],
-                     *, isolation: str | None = None) -> dict[str, Any]:
+                     *, isolation: str | None = None, plugin: str | None = None) -> dict[str, Any]:
     """Ожидаемые хеши стенда по задачам: манифест серии, если есть, иначе текущий стенд.
 
     Возвращает `expected` (по нему сверяются прогоны), `current` (пересчитанный
     сейчас), `manifest`, `manifest_error` и `drift_tasks` — задачи, где текущий
     стенд уже разошёлся с манифестом.
     """
-    current = {task: compute_bench_hashes(task, profile, isolation=isolation) for task in tasks}
+    plugin = plugin or plugin_for_profile(profile)
+    current = {task: compute_bench_hashes(task, profile, isolation=isolation, plugin=plugin) for task in tasks}
     manifest, error = load_manifest(profile)
     if error or manifest is None:
         return {"expected": current, "current": current, "manifest": manifest,
@@ -234,18 +246,20 @@ def environment_meta(*, isolation: str | None = None) -> dict[str, str | None]:
     }
 
 
-def write_manifest(profile: str, *, isolation: str | None = None) -> Path:
+def write_manifest(profile: str, *, isolation: str | None = None, plugin: str | None = None) -> Path:
     """Зафиксировать текущий стенд как манифест серии профиля.
 
     Хеши стенда пишутся по всем задачам, а не только по запускаемым:
     серия может расширяться (пилоты `1` → полные `1-10`) без смены манифеста.
     """
+    plugin = plugin or plugin_for_profile(profile)
     path = manifest_path(profile)
-    frozen = {task: compute_bench_hashes(task, profile, isolation=isolation) for task in TASKS}
+    frozen = {task: compute_bench_hashes(task, profile, isolation=isolation, plugin=plugin) for task in TASKS}
     sample = next(iter(frozen.values()))
     data = {
         "schema": SCHEMA,
         "profile": profile,
+        "plugin": plugin,
         "created_at": time.strftime("%Y-%m-%dT%H:%M:%S"),
         "git_commit": sample.get("git_commit"),
         "git_dirty": sample.get("git_dirty"),

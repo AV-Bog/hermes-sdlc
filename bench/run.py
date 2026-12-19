@@ -847,7 +847,7 @@ def main() -> int:
         print("! результаты предварительные: модель временная, финальная серия - на deepseek")
     if meta.get("valid") is True:
         if args.arm == "skill":
-            print(f"скил:  установлен {SKILL_NAME}")
+            print(f"скил:  установлен {spec['skill_name']}")
         else:
             print(f"плагин: загружен {meta['plugin']}")
     elif meta.get("valid") is False:
