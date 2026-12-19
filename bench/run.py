@@ -34,20 +34,44 @@ if str(BENCH) not in sys.path:
     sys.path.insert(0, str(BENCH))
 from bench_hash import compute_bench_hashes, bench_hash_drift  # noqa: E402
 
+PLUGIN_SPECS = {
+    "hermes-sdlc": {
+        "name": "hermes-sdlc",
+        "dir": REPO / "plugin" / "hermes-sdlc",
+        "skill_src": REPO / "plugin" / "hermes-sdlc" / "SKILL.md",
+        "skill_name": "sdlc-stages",
+        "marker_dir": ".sdlc-service",
+        "marker_file": "sdlc-loaded.json",
+        "config_entry": "hermes-sdlc",
+        "state_dir": ".sdlc",
+    },
+    "hermes-sdlc-risk": {
+        "name": "hermes-sdlc-risk",
+        "dir": REPO / "plugin" / "hermes-sdlc-risk",
+        "skill_src": REPO / "plugin" / "hermes-sdlc-risk" / "SKILL.md",
+        "skill_name": "sdlc-risk",
+        "marker_dir": ".sdlc-risk-service",
+        "marker_file": "sdlc-risk-loaded.json",
+        "config_entry": "hermes-sdlc-risk",
+        "state_dir": ".sdlc-risk",
+    },
+}
+DEFAULT_PLUGIN = "hermes-sdlc"
+
 # Скил - единственный источник текста напоминания: в плече `skill` он ставится как есть, плагин
 # берёт из него тело (всё после шапки) и добавляет строку про текущий шаг. Почему - `bench/README.md`.
-SKILL_SRC = REPO / "plugin" / "hermes-sdlc" / "SKILL.md"
-SKILL_NAME = "sdlc-stages"
+SKILL_SRC = PLUGIN_SPECS[DEFAULT_PLUGIN]["skill_src"]
+SKILL_NAME = PLUGIN_SPECS[DEFAULT_PLUGIN]["skill_name"]
 NO_BUNDLED_SKILLS = ".no-bundled-skills"
 # Только фактическое чтение скила. `skills_list` — перечисление, его отсутствие/наличие
 # не означает, что лечение применено: в off-плече перечислять нечего, и это не утечка.
 SKILL_READ_TOOLS = ("skill_view",)  # имена Hermes v0.21.4: при обновлении сверить
-# Признак того, что агент прочитал служебные файлы прогона: отметка о загрузке плагина. Имя
-# репозитория намеренно нет: оно стоит в пути рабочего каталога, и признак срабатывал на каждом
+# Признак того, что агент прочитал служебные файлы прогона: отметка о загрузке плагина.
+# Имя репозитория намеренно нет: оно стоит в пути рабочего каталога, и признак срабатывал на каждом
 # прогоне - шум вместо индикатора. `.no-bundled-skills` тоже не маркер: это штатная настройка
 # Hermes в собственном доме агента, тот же класс, что `config.yaml` с `plugins.enabled`.
-LEAK_MARKERS = ("sdlc-loaded",)
-PLUGIN_MARKER_DIR = ".sdlc-service"
+LEAK_MARKERS = ("sdlc-loaded", "sdlc-risk-loaded")
+PLUGIN_MARKER_DIR = PLUGIN_SPECS[DEFAULT_PLUGIN]["marker_dir"]
 
 
 def sh(cmd: list[str], cwd: Path | None = None, timeout: int | None = None,
@@ -192,9 +216,10 @@ def sandbox_profile(run_dir: Path, project: Path, home: Path, profile_name: str)
     return "\n".join(lines) + "\n"
 
 
-def read_plugin_marker(home: Path) -> dict | None:
-    """Отметка плагина о загрузке: `$HERMES_HOME/.sdlc-service/sdlc-loaded.json`."""
-    marker = home / PLUGIN_MARKER_DIR / "sdlc-loaded.json"
+def read_plugin_marker(home: Path, spec: dict | None = None) -> dict | None:
+    """Отметка плагина о загрузке в доме прогона."""
+    spec = spec or PLUGIN_SPECS[DEFAULT_PLUGIN]
+    marker = home / spec["marker_dir"] / spec["marker_file"]
     if not marker.exists():
         return None
     try:
@@ -213,39 +238,42 @@ def skill_body(text: str) -> str:
     return text
 
 
-def install_skill(home: Path) -> str:
+def install_skill(home: Path, spec: dict | None = None) -> str:
     """Кладёт скил в дом прогона и возвращает sha256 файла: так видно, что мерили именно его."""
-    target = home / "skills" / SKILL_NAME
+    spec = spec or PLUGIN_SPECS[DEFAULT_PLUGIN]
+    target = home / "skills" / spec["skill_name"]
     target.mkdir(parents=True, exist_ok=True)
     skill_file = target / "SKILL.md"
-    shutil.copyfile(SKILL_SRC, skill_file)
+    shutil.copyfile(spec["skill_src"], skill_file)
     return hashlib.sha256(skill_file.read_bytes()).hexdigest()
 
 
-def verify_arm(arm: str, home: Path, skill_sha256: str | None) -> tuple[dict | None, str | None]:
+def verify_arm(arm: str, home: Path, skill_sha256: str | None, spec: dict | None = None) -> tuple[dict | None, str | None]:
     """Проверка, что прогон действительно идёт в том плече, которое заявлено.
 
     Возвращает (отметка о загрузке плеча, причина невалидности или None).
     """
-    loaded = read_plugin_marker(home)
+    spec = spec or PLUGIN_SPECS[DEFAULT_PLUGIN]
+    loaded = read_plugin_marker(home, spec)
+    plugin_name = spec["name"]
     if arm == "off":
         # Отметки мало: плагин мог не записать её, но остаться в доме. Проверяем сам дом.
         if loaded is not None:
             return loaded, f"плечо off, а плагин оставил отметку {loaded!r}: это не пустая база"
-        plugin_dir = home / "plugins" / "hermes-sdlc"
+        plugin_dir = home / "plugins" / plugin_name
         if plugin_dir.exists():
             return None, f"плечо off, а в доме лежит плагин: {plugin_dir}"
         config_file = home / "config.yaml"
-        if config_file.is_file() and "hermes-sdlc" in config_file.read_text(encoding="utf-8"):
-            return None, "плечо off, а в config.yaml упомянут hermes-sdlc"
+        if config_file.is_file() and plugin_name in config_file.read_text(encoding="utf-8"):
+            return None, f"плечо off, а в config.yaml упомянут {plugin_name}"
         return None, None
     if arm == "skill":
-        skill_file = home / "skills" / SKILL_NAME / "SKILL.md"
+        skill_file = home / "skills" / spec["skill_name"] / "SKILL.md"
         if not skill_file.is_file():
             return None, f"нет {skill_file}: плечо skill не на что опирать"
         if skill_sha256 and hashlib.sha256(skill_file.read_bytes()).hexdigest() != skill_sha256:
             return None, "SKILL.md изменился после установки: мерили не тот текст"
-        return {"skill": SKILL_NAME, "sha256": skill_sha256}, None
+        return {"skill": spec["skill_name"], "sha256": skill_sha256}, None
     if loaded is None:
         return None, "плагин не оставил отметку о загрузке: мерили не то плечо"
     if not isinstance(loaded, dict) or "error" in loaded:
@@ -256,17 +284,22 @@ def verify_arm(arm: str, home: Path, skill_sha256: str | None) -> tuple[dict | N
 
 
 def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: dict,
-               project: Path, *, copy_env: bool = True) -> dict:
+               project: Path, *, copy_env: bool = True, spec: dict | None = None) -> dict:
+    spec = spec or PLUGIN_SPECS[DEFAULT_PLUGIN]
     home.mkdir(parents=True, exist_ok=True)
     tmpl = (BENCH / "home-template" / "config.yaml.tmpl").read_text(encoding="utf-8")
-    enabled = "[]" if arm in ("off", "skill") else "[hermes-sdlc]"
+    plugin_name = spec["name"]
+    enabled = "[]" if arm in ("off", "skill") else f"[{plugin_name}]"
     if arm in ("off", "skill"):
         # Плечо без плагина не должно даже упоминать его: имя плагина и `mode` в config.yaml -
         # подсказка агенту, что его проверяют. Раньше блок `entries` оставался во всех плечах.
         tmpl = tmpl.replace(
-            "  entries:\n    hermes-sdlc:\n      settings:\n        mode: __PLUGIN_MODE__\n"
+            "  entries:\n"
+            "    __PLUGIN_NAME__:\n"
+            "      settings:\n"
+            "        mode: __PLUGIN_MODE__\n"
             "        root: .\n", "")
-        if "hermes-sdlc" in tmpl:
+        if "__PLUGIN_NAME__" in tmpl or plugin_name in tmpl:
             # Замена по тексту: если шаблон отформатируют иначе, она молча не сработает.
             raise RuntimeError(
                 "в шаблоне дома не вырезался блок plugins.entries - плечо "
@@ -274,6 +307,7 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
     model = profile["model"]
     config = (tmpl.replace("__PLUGIN_ENABLED__", enabled)
                   .replace("__PLUGIN_MODE__", arm)
+                  .replace("__PLUGIN_NAME__", plugin_name)
                   .replace("__PROJECT_DIR__", str(project))
                   .replace("__MODEL_DEFAULT__", model["default"])
                   .replace("__MODEL_PROVIDER__", model["provider"])
@@ -291,6 +325,7 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
         "В этом профиле встроенные скилы не разворачиваются.\n", encoding="utf-8")
 
     notes: dict = {
+        "plugin": plugin_name,
         "plugin_installed": False,
         "env_copied": False,
         "model_profile": profile["name"],
@@ -304,11 +339,12 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
     for subdir in ("skills", "plugins"):
         (home / subdir).mkdir(parents=True, exist_ok=True)
 
-    if SKILL_SRC.is_file():
+    skill_src = spec["skill_src"]
+    if skill_src.is_file():
         notes["reminder_sha256"] = hashlib.sha256(
-            skill_body(SKILL_SRC.read_text(encoding="utf-8")).encode("utf-8")).hexdigest()
+            skill_body(skill_src.read_text(encoding="utf-8")).encode("utf-8")).hexdigest()
     else:
-        notes["reminder_warning"] = f"нет скила с текстом напоминания ({SKILL_SRC})"
+        notes["reminder_warning"] = f"нет скила с текстом напоминания ({skill_src})"
 
     api_key = os.environ.get("DEEPSEEK_API_KEY", "").strip()
     if copy_env and env_file.exists():
@@ -325,11 +361,11 @@ def build_home(home: Path, arm: str, env_file: Path, plugin_src: Path, profile: 
         notes["env_warning"] = f"нет {env_file}: прогон упадёт без ключей"
 
     if arm == "skill":
-        notes["skill_sha256"] = install_skill(home)
+        notes["skill_sha256"] = install_skill(home, spec)
         notes["skill_installed"] = True
 
     if arm in ("advisory", "enforce"):
-        target = home / "plugins" / "hermes-sdlc"
+        target = home / "plugins" / plugin_name
         if (plugin_src / "plugin.yaml").is_file():
             target.parent.mkdir(parents=True, exist_ok=True)
             shutil.copytree(plugin_src, target, dirs_exist_ok=True,
@@ -375,14 +411,16 @@ def count_skill_reads(home: Path) -> int | None:
     return calls
 
 
-def count_leaks(home: Path) -> int | None:
+def count_leaks(home: Path, spec: dict | None = None) -> int | None:
     """Сколько сообщений содержит признаки стенда. Одно сообщение с двумя маркерами - одно.
     Это индикатор, а не доказательство: слово может попасть в ответ, и наоборот."""
     db = home / "state.db"
     if not db.is_file():
         return None
-    clauses = " OR ".join("content LIKE ?" for _ in LEAK_MARKERS)
-    params = tuple(f"%{marker}%" for marker in LEAK_MARKERS)
+    spec = spec or PLUGIN_SPECS[DEFAULT_PLUGIN]
+    markers = (spec["marker_file"].replace(".json", ""),)
+    clauses = " OR ".join("content LIKE ?" for _ in markers)
+    params = tuple(f"%{marker}%" for marker in markers)
     conn = None
     try:
         conn = sqlite3.connect(f"file:{db}?mode=ro", uri=True)
@@ -509,6 +547,8 @@ def main() -> int:
     ap = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--task", required=True, help="имя каталога в bench/tasks/")
     ap.add_argument("--arm", required=True, choices=ARMS)
+    ap.add_argument("--plugin", default=DEFAULT_PLUGIN, choices=sorted(PLUGIN_SPECS),
+                    help="плагин/скилл-пакет стенда (по умолчанию hermes-sdlc)")
     ap.add_argument("--profile", default="deepseek",
                     help="профиль модели из bench/model-profiles/*.json (по умолчанию deepseek)")
     ap.add_argument("--n", type=int, default=1, help="номер повтора")
@@ -530,6 +570,7 @@ def main() -> int:
     if not args.dry_run and not 1 <= args.n <= 10:
         ap.error("--n для зачётного прогона должно быть от 1 до 10")
     profile = load_profile(args.profile)
+    spec = PLUGIN_SPECS[args.plugin]
 
     task_dir = BENCH / "tasks" / args.task
     grader_path = (args.grader.resolve() if args.grader else (task_dir / "grader.py"))
@@ -543,11 +584,11 @@ def main() -> int:
     if not grader_path.is_file():
         print(f"нет grader.py: {grader_path}", file=sys.stderr)
         return 2
-    if args.arm in ("skill", "advisory", "enforce") and not SKILL_SRC.is_file():
-        print(f"нет скила с текстом напоминания: {SKILL_SRC}", file=sys.stderr)
+    if args.arm in ("skill", "advisory", "enforce") and not spec["skill_src"].is_file():
+        print(f"нет скила с текстом напоминания: {spec['skill_src']}", file=sys.stderr)
         return 2
     if args.arm in ("advisory", "enforce") and not args.dry_run \
-            and not (REPO / "plugin" / "hermes-sdlc" / "plugin.yaml").is_file():
+            and not (spec["dir"] / "plugin.yaml").is_file():
         print(f"плагина нет: плечо {args.arm} не на что опирать (и прогон не засчитается)", file=sys.stderr)
         return 2
 
@@ -584,8 +625,8 @@ def main() -> int:
     sandboxed = isolation == "sandbox-exec"
 
     prompt = (task_dir / "TASK.md").read_text(encoding="utf-8")
-    notes = build_home(home, args.arm, args.env_file.resolve(), REPO / "plugin" / "hermes-sdlc",
-                       profile, project, copy_env=(isolation != "container"))
+    notes = build_home(home, args.arm, args.env_file.resolve(), spec["dir"],
+                       profile, project, copy_env=(isolation != "container"), spec=spec)
     # mkdir(parents=True) наследует umask 077 (entrypoint контейнера): агенту нужен
     # traverse в родитель каталога дома, иначе hermes не сможет прочитать ~/.env.
     for p in (home.parent, project.parent):
@@ -610,6 +651,7 @@ def main() -> int:
     meta: dict = {
         "task": args.task,
         "arm": args.arm,
+        "plugin_name": spec["name"],
         "repeat": args.n,
         "model_profile": args.profile,
         "model_profile_reason": profile.get("reason"),
@@ -623,7 +665,7 @@ def main() -> int:
         "project": str(project),
         # Что именно мерили: хеши фикстур, задачи, судьи, плагина и харнесса.
         # Без них прогон на изменённом стенде неотличим от свежего (см. bench_hash.py).
-        "bench_hashes": compute_bench_hashes(args.task, args.profile, isolation=isolation, grader_path=grader_path),
+        "bench_hashes": compute_bench_hashes(args.task, args.profile, isolation=isolation, grader_path=grader_path, plugin=spec["name"]),
         **notes,
     }
 
@@ -632,7 +674,7 @@ def main() -> int:
     # процессные скилы, поэтому discovery давал skill_reads=0 у части прогонов и лечения
     # фактически не было. --skills кладёт SKILL.md в контекст принудительно.
     if args.arm == "skill":
-        cmd += ["--skills", SKILL_NAME]
+        cmd += ["--skills", spec["skill_name"]]
     meta["skill_preloaded"] = args.arm == "skill"
     meta["command"] = " ".join(cmd[:2] + ["<TASK.md>"] + cmd[3:])
     meta["isolation"] = isolation
@@ -695,10 +737,10 @@ def main() -> int:
         meta["plugin"], meta["valid"] = None, None
         meta["skill_reads"] = None
     else:
-        loaded, reason = verify_arm(args.arm, home, notes.get("skill_sha256"))
+        loaded, reason = verify_arm(args.arm, home, notes.get("skill_sha256"), spec=spec)
         meta["plugin"], meta["valid"] = loaded, reason is None
         meta["skill_reads"] = count_skill_reads(home)
-        meta["leaks"] = count_leaks(home)
+        meta["leaks"] = count_leaks(home, spec=spec)
         meta["usage_db"] = usage_db(home)
         if reason:
             meta["invalid_reason"] = reason
@@ -769,7 +811,7 @@ def main() -> int:
 
     # Агент видел стенд на старте, судья читает файлы на финише: правка между
     # ними делает вердикт несравнимым с прогоном. Дрейф виден в meta и обнуляет зачёт.
-    drift = bench_hash_drift(meta.get("bench_hashes"), compute_bench_hashes(args.task, args.profile, isolation=isolation, grader_path=grader_path))
+    drift = bench_hash_drift(meta.get("bench_hashes"), compute_bench_hashes(args.task, args.profile, isolation=isolation, grader_path=grader_path, plugin=spec["name"]))
     if drift:
         meta["bench_hash_drift"] = drift
         if not args.dry_run and meta.get("valid") is not False:

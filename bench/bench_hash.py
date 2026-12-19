@@ -108,7 +108,7 @@ def _git() -> tuple[str | None, bool]:
 
 
 def compute_bench_hashes(task: str, profile: str, *, isolation: str | None = None,
-                         grader_path: Path | None = None) -> dict[str, Any]:
+                         grader_path: Path | None = None, plugin: str = "hermes-sdlc") -> dict[str, Any]:
     """Хеши стенда для пары задача/профиль в момент вызова.
 
     `harness_sha256` покрывает только то, что исполняется под агентом:
@@ -120,12 +120,14 @@ def compute_bench_hashes(task: str, profile: str, *, isolation: str | None = Non
                            BENCH / "home-template" / "config.yaml.tmpl",
                            BENCH / "model-profiles" / f"{profile}.json"])
     commit, dirty = _git()
+    plugin_dir = REPO / "plugin" / plugin
     data = {
         "schema": SCHEMA,
         "fixture_sha256": _tree_sha256(BENCH / "fixtures"),
         "task_sha256": _task_sha256(task),
         "grader_sha256": _file_sha256(grader) if grader.is_file() else None,
-        "plugin_sha256": _tree_sha256(REPO / "plugin" / "hermes-sdlc"),
+        "plugin_sha256": _tree_sha256(plugin_dir),
+        "plugin_name": plugin,
         "harness_sha256": harness,
         "git_commit": commit,
         "git_dirty": dirty,
