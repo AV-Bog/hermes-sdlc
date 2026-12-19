@@ -570,7 +570,10 @@ def main() -> int:
     if not args.dry_run and not 1 <= args.n <= 10:
         ap.error("--n для зачётного прогона должно быть от 1 до 10")
     profile = load_profile(args.profile)
-    spec = PLUGIN_SPECS[args.plugin]
+    plugin_name = args.plugin
+    if plugin_name == DEFAULT_PLUGIN and isinstance(profile.get("plugin"), str) and profile["plugin"] in PLUGIN_SPECS:
+        plugin_name = profile["plugin"]
+    spec = PLUGIN_SPECS[plugin_name]
 
     task_dir = BENCH / "tasks" / args.task
     grader_path = (args.grader.resolve() if args.grader else (task_dir / "grader.py"))

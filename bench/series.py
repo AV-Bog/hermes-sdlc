@@ -116,7 +116,7 @@ def existing(task: str, run_name: str, expected: dict | None = None) -> tuple[bo
 def launch(task: str, arm: str, repeat: int, profile: str, timeout: int,
            isolation: str = "auto", agent_user: str = "", grader_app_user: str = "",
            grader_app_group: str = "", grader_user: str = "",
-           docker_compose: str = "") -> tuple[str, int]:
+           docker_compose: str = "", plugin: str = "hermes-sdlc") -> tuple[str, int]:
     run_name = f"{profile}-{arm}-{repeat:02d}"
     log_dir = RUNS / "series"
     log_dir.mkdir(parents=True, exist_ok=True)
@@ -135,7 +135,8 @@ def launch(task: str, arm: str, repeat: int, profile: str, timeout: int,
         # grader запускается root'ом: он должен делать setpriv для app_user.
         # (запуск grader'а как non-root ломает drop to app_user: setresuid EPERM).
     run_cmd = [py, run_py, "--task", task, "--arm", arm,
-               "--n", str(repeat), "--profile", profile, "--timeout", str(timeout)]
+               "--n", str(repeat), "--profile", profile, "--timeout", str(timeout),
+               "--plugin", plugin]
     if isolation and isolation != "auto":
         run_cmd += ["--isolation", isolation]
     if agent_user:
@@ -162,6 +163,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", default="deepseek")
+    ap.add_argument("--plugin", default="hermes-sdlc", choices=["hermes-sdlc", "hermes-sdlc-risk"],
+                    help="плагин/скилл-пакет стенда (по умолчанию hermes-sdlc)")
     ap.add_argument("--tasks", default=",".join(TASKS), help="через запятую")
     ap.add_argument("--arms", default=",".join(ARMS), help="через запятую")
     ap.add_argument("--repeats", type=repeats, default=repeats("1-10"))
@@ -186,6 +189,14 @@ def main(argv: list[str] | None = None) -> int:
         ap.error(f"неизвестные задачи или плечи: {sorted(unknown)}")
     if args.jobs < 1:
         ap.error("--jobs должно быть положительным")
+    if args.plugin == "hermes-sdlc":
+        profile_path = PROFILES / f"{args.profile}.json"
+        try:
+            pdata = json.loads(profile_path.read_text(encoding="utf-8"))
+            if isinstance(pdata.get("plugin"), str) and pdata["plugin"]:
+                args.plugin = pdata["plugin"]
+        except Exception:
+            pass
 
     manifest_isolation = "container" if args.docker_compose else (args.isolation if args.isolation != "auto" else None)
     if manifest_isolation:
@@ -259,7 +270,8 @@ def main(argv: list[str] | None = None) -> int:
     with ThreadPoolExecutor(max_workers=args.jobs) as pool:
         futures = {pool.submit(launch, task, arm, repeat, args.profile, args.timeout,
                                args.isolation, args.agent_user, args.grader_app_user,
-                               args.grader_app_group, args.grader_user, args.docker_compose):
+                               args.grader_app_group, args.grader_user, args.docker_compose,
+                               args.plugin):
                    (task, arm, repeat) for task, arm, repeat in order}
         for future in as_completed(futures):
             task, arm, repeat = futures[future]

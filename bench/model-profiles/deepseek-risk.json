@@ -1,0 +1,11 @@
+{
+  "name": "deepseek-risk",
+  "reason": "Пилот hermes-sdlc-risk (0.4.0): тот же провайдер/модель, что deepseek, отдельный профиль для изоляции прогонов.",
+  "plugin": "hermes-sdlc-risk",
+  "model": {
+    "provider": "deepseek",
+    "base_url": "https://api.deepseek.com/v1",
+    "default": "deepseek-flash",
+    "api_mode": "chat_completions"
+  }
+}

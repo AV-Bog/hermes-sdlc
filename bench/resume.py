@@ -232,6 +232,8 @@ def main(argv: list[str] | None = None) -> int:
     ap = argparse.ArgumentParser(description=__doc__,
                                  formatter_class=argparse.RawDescriptionHelpFormatter)
     ap.add_argument("--profile", default="deepseek")
+    ap.add_argument("--plugin", default="hermes-sdlc", choices=["hermes-sdlc", "hermes-sdlc-risk"],
+                    help="плагин/скилл-пакет стенда (по умолчанию hermes-sdlc)")
     ap.add_argument("--jobs", type=int, default=4)
     ap.add_argument("--max-retries", type=int, default=3,
                     help="сколько раз повторять невалидную ячейку (по умолчанию 3)")
@@ -241,6 +243,14 @@ def main(argv: list[str] | None = None) -> int:
                     help="собрать markdown-сводку, когда серия станет полной")
     args = ap.parse_args(argv)
     stamp = time.strftime("%Y-%m-%dT%H:%M:%S")
+    if args.plugin == "hermes-sdlc":
+        profile_path = BENCH / "model-profiles" / f"{args.profile}.json"
+        try:
+            pdata = json.loads(profile_path.read_text(encoding="utf-8"))
+            if isinstance(pdata.get("plugin"), str) and pdata["plugin"]:
+                args.plugin = pdata["plugin"]
+        except Exception:
+            pass
 
     resolved = resolve_expected(args.profile, list(TASKS))
     if resolved["manifest_error"]:
@@ -327,7 +337,7 @@ def main(argv: list[str] | None = None) -> int:
         log.flush()
         proc = subprocess.Popen(
             [sys.executable, "-u", str(BENCH / "series.py"),
-             "--profile", args.profile, "--jobs", str(args.jobs)],
+             "--profile", args.profile, "--plugin", args.plugin, "--jobs", str(args.jobs)],
             cwd=str(REPO), stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
     PID.write_text(str(proc.pid), encoding="utf-8")
     print(stamp, f"запущен драйвер {proc.pid}, убрано {len(removed)}, "
