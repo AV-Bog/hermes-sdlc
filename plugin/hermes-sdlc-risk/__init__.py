@@ -47,12 +47,13 @@ _REPORTED: set = set()
 _VERIFY_NUDGES: Dict[str, int] = {}
 _REPEAT_COUNTS: Dict[Tuple[str, str, str, str], int] = {}
 _CORRUPT_REPORTED: set = set()
+_INCOMPLETE_REPORTED: set = set()
 
 
 def _reset_runtime() -> None:
     """Обнулить всё сессионное состояние процесса; _SKILL_BODY оставить кэшированным."""
     global _COUNTERS, _PROTECTED, _SNAPSHOT, _TAMPER, _WARNING, _DESIGN_STAMP, _RISKS_STAMP
-    global _REPORTED
+    global _REPORTED, _INCOMPLETE_REPORTED
     protect.reset()
     _COUNTERS = {}
     _PROTECTED = ()
@@ -62,6 +63,8 @@ def _reset_runtime() -> None:
     _DESIGN_STAMP = None
     _RISKS_STAMP = None
     _REPORTED = set()
+    _INCOMPLETE_REPORTED = set()
+    _CORRUPT_REPORTED.clear()
     _VERIFY_NUDGES.clear()
     _REPEAT_COUNTS.clear()
     stage._CACHE.clear()
@@ -462,7 +465,10 @@ def register(ctx: Any) -> None:
             state = state_mod.load(root)
             if not state.get("corrupt"):
                 _refresh_code_hash(root)
-            return {"context": _skill_body() + _stage_line(root)}
+            context = _skill_body() + _stage_line(root)
+            if _WARNING:
+                context += f"\n\n## Предупреждение\n{_WARNING}\n"
+            return {"context": context}
         except Exception as exc:  # noqa: BLE001
             _log("error", hook="pre_llm_call", error=repr(exc))
             return None
@@ -479,8 +485,11 @@ def register(ctx: Any) -> None:
         try:
             root = _root()
             if _load_state(root, "pre_tool_call") is None:
-                return {"action": "block",
-                        "message": state_mod.FAILURE_MESSAGES["state_corrupt"]}
+                msg = state_mod.FAILURE_MESSAGES["state_corrupt"]
+                if mode == "enforce":
+                    return {"action": "block", "message": msg}
+                _log("state_corrupt_advisory", hook="pre_tool_call", tool=tool_name)
+                return None
             inspection = detect_stage(root)
             code_hash_now, _, _ = _refresh_code_hash(root, inspection)
             verdict = check(inspection.stage, tool_name, args or {}, root,
@@ -539,6 +548,9 @@ def register(ctx: Any) -> None:
         if inspection.risk_gate is not None and inspection.risk_gate.blockers and inspection.stage == DESIGN:
             first = inspection.risk_gate.blockers[0]
             message = message + f" Блокер рисков: {first.get('rid')} [{first.get('code')}] {first.get('message')}"
+            hint = risk_mod._format_hint_for([first])
+            if hint:
+                message = message + f" {hint}"
 
         _record_event(root, "pre_tool_call", lambda target: _bump_block(target, inspection.stage, tool_name, message, kwargs.get("task_id")))
         if mode == "advisory":
@@ -658,7 +670,8 @@ def register(ctx: Any) -> None:
                     gate = risk_mod.inspect_completion(doc, str(target.get("code_hash") or code_hash),
                                                        target.get("command_runs") or {})
                 else:
-                    gate = risk_mod.inspect_design(doc)
+                    plan_gate = risk_mod.inspect_plan(doc)
+                    gate = plan_gate if not plan_gate.ok else risk_mod.inspect_code(doc)
                 gate.stage = inspection.stage
                 target["risk_summary"] = risk_mod.summary(gate, RISKS_FILE)
                 target["risk_rows"] = risk_mod.rows(doc)
@@ -666,6 +679,30 @@ def register(ctx: Any) -> None:
             state_mod.update(root, _record_post)
         except Exception as exc:  # noqa: BLE001
             _log("state_error", hook="post_tool_call", error=repr(exc))
+
+        # Предупреждение агенту: команда запущена, но не совпадает ни с одной командой рисков.
+        if command is not None and inspection.stage == VERIFY and mode in ("advisory", "enforce"):
+            try:
+                state_after = state_mod.load(root)
+                if not state_after.get("corrupt"):
+                    doc = risk_mod.load_doc(root)
+                    current_hash = str(state_after.get("code_hash") or code_hash or "")
+                    risk_commands = [item.command for item in doc.items if item.command]
+                    matched = any(risk_mod.canonical_command(command) == risk_mod.canonical_command(rc)
+                                  for rc in risk_commands)
+                    credited = risk_mod._credited_commands_for_hash(state_after.get("command_runs") or {}, current_hash)
+                    if risk_commands and not matched:
+                        _WARNING = (
+                            f"Команда запущена, но не совпала ни с одной Командой в {RISKS_FILE}: {command!r}. "
+                            f"Скопируйте команду из risks.md буквально (или эквивалент python/python3 -m pytest). "
+                            f"Засчитаны после hash: {', '.join(credited[:3]) if credited else '(нет)'}."
+                        )
+                        _log("command_mismatch_warning", command=command, code_hash=current_hash,
+                             risk_commands=risk_commands[:5], credited=credited[:5])
+                    elif matched and _WARNING and _WARNING.startswith("Команда запущена, но не совпала"):
+                        _WARNING = None
+            except Exception as exc:  # noqa: BLE001
+                _log("warning_error", hook="post_tool_call", error=repr(exc))
 
     def pre_verify(**kwargs: Any) -> Optional[Dict[str, str]]:
         """Не давать закончить до проверки/закрытия рисков: до трёх продолжений на задачу."""
@@ -686,6 +723,44 @@ def register(ctx: Any) -> None:
                 if used >= MAX_VERIFY_NUDGES:
                     _log("pre_verify", task_id=raw_task, task_key=task, stage=inspection.stage,
                          nudges=used, action="stop_not_verify")
+                    session = str(kwargs.get("session_id") or "")
+                    report_key = (session, task, "not_verify")
+                    if report_key not in _INCOMPLETE_REPORTED:
+                        try:
+                            state = state_mod.load(root)
+                            doc = None
+                            if not state.get("corrupt"):
+                                doc, gate, _summary = _risk_summary(root, inspection)
+                            else:
+                                gate = None
+                            def _mark_incomplete(target: dict) -> dict:
+                                target["stage"] = inspection.stage
+                                if gate is not None and doc is not None:
+                                    target["risk_summary"] = risk_mod.summary(gate, RISKS_FILE)
+                                    target["risk_rows"] = risk_mod.rows(doc)
+                                target["verify_incomplete"] = {
+                                    "ts": round(time.time(), 3),
+                                    "task_id": task,
+                                    "stage": inspection.stage,
+                                    "reason": inspection.reason,
+                                    "nudges": used,
+                                }
+                                target["timeline"].append({
+                                    "ts": round(time.time(), 3),
+                                    "event": "verify_incomplete",
+                                    "stage": inspection.stage,
+                                    "task_id": task,
+                                    "reason": inspection.reason,
+                                })
+                                return target
+                            final_state = state_mod.update(root, _mark_incomplete)
+                            try:
+                                state_mod.write_report(root, final_state, {"status": "incomplete", "reason": "not_verify_budget_exhausted"})
+                            except OSError as exc:
+                                _log("report_error", error=repr(exc), task_id=raw_task)
+                        except Exception as exc:  # noqa: BLE001
+                            _log("state_error", hook="pre_verify_incomplete", error=repr(exc))
+                        _INCOMPLETE_REPORTED.add(report_key)
                     return None
                 _VERIFY_NUDGES[task] = used + 1
                 _log("pre_verify_nudge", task_id=raw_task, task_key=task, stage=inspection.stage,
@@ -693,17 +768,24 @@ def register(ctx: Any) -> None:
                 state = state_mod.load(root)
                 if state.get("corrupt"):
                     _report_corrupt(root, "pre_verify", state)
+                    if mode == "enforce":
+                        return {"action": "continue", "message": state_mod.FAILURE_MESSAGES["state_corrupt"]}
                     return None
                 _refresh_code_hash(root, inspection)
                 _, gate, summary = _risk_summary(root, inspection)
                 msg = PLANNING_NUDGE_MESSAGE
                 if gate.blockers:
                     b = gate.blockers[0]
+                    hint = risk_mod._format_hint_for([b])
                     msg += f" Первый блокер: {b.get('rid')} [{b.get('code')}] {b.get('message')}. Файл: {RISKS_FILE}."
+                    if hint:
+                        msg += f" {hint}"
                 return {"action": "continue", "message": msg}
 
             # In verify stage: check completion gate
             if _load_state(root, "pre_verify") is None:
+                if mode == "enforce":
+                    return {"action": "continue", "message": state_mod.FAILURE_MESSAGES["state_corrupt"]}
                 return None
             code_hash_now, _, _ = _refresh_code_hash(root, inspection)
             state = state_mod.load(root)
@@ -734,12 +816,48 @@ def register(ctx: Any) -> None:
             if used >= MAX_VERIFY_NUDGES:
                 _log("pre_verify", task_id=raw_task, task_key=task, stage=inspection.stage,
                      nudges=used, action="stop_incomplete")
+                session = str(kwargs.get("session_id") or "")
+                report_key = (session, task, "incomplete")
+                if report_key not in _INCOMPLETE_REPORTED:
+                    try:
+                        def _mark_incomplete(target: dict) -> dict:
+                            target["stage"] = VERIFY
+                            target["risk_summary"] = risk_mod.summary(gate, RISKS_FILE)
+                            target["risk_rows"] = risk_mod.rows(doc)
+                            target["verify_incomplete"] = {
+                                "ts": round(time.time(), 3),
+                                "task_id": task,
+                                "stage": VERIFY,
+                                "reason": (gate.blockers[0].get("message") if gate.blockers else "риски не закрыты"),
+                                "blocker": (gate.blockers[0] if gate.blockers else None),
+                                "nudges": used,
+                            }
+                            target["timeline"].append({
+                                "ts": round(time.time(), 3),
+                                "event": "verify_incomplete",
+                                "stage": VERIFY,
+                                "task_id": task,
+                                "reason": (gate.blockers[0].get("message") if gate.blockers else "риски не закрыты"),
+                            })
+                            return target
+                        final_state = state_mod.update(root, _mark_incomplete)
+                        # Пишем отчёт с пометкой incomplete, чтобы прогон был машинно-различим.
+                        try:
+                            state_mod.write_report(root, final_state, {"status": "incomplete", "reason": "verify_budget_exhausted"})
+                        except OSError as exc:
+                            _log("report_error", error=repr(exc), task_id=raw_task)
+                    except Exception as exc:  # noqa: BLE001
+                        _log("state_error", hook="pre_verify_incomplete", error=repr(exc))
+                    _INCOMPLETE_REPORTED.add(report_key)
                 return None
             _VERIFY_NUDGES[task] = used + 1
             first = gate.blockers[0] if gate.blockers else {"rid": "risks", "code": "blocked", "message": "риски не закрыты"}
+            hint = risk_mod._format_hint_for([first]) if first else ""
             message = (VERIFY_NUDGE_MESSAGE +
                        f" Первый блокер: {first.get('rid')} [{first.get('code')}] {first.get('message')}. "
                        f"Файл: {RISKS_FILE}.")
+            if hint:
+                message += f" {hint}"
             _log("pre_verify_nudge", task_id=raw_task, task_key=task, stage=inspection.stage,
                  nudges=used + 1, reason=first.get("message"))
             _store_risk_summary(root, risk_mod.summary(gate, RISKS_FILE), VERIFY)

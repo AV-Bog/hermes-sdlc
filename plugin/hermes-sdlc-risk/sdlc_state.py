@@ -143,6 +143,7 @@ def _normalise(state: Any) -> Dict[str, Any]:
                 "tool": str(value.get("tool") or ""),
                 "task_id": str(value.get("task_id") or ""),
                 "command": str(value.get("command") or ""),
+                "raw_command": str(value.get("raw_command") or ""),
                 "exit_status": value.get("exit_status"),
             }
         result["command_runs"] = clean

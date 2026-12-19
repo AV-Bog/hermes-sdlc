@@ -142,6 +142,84 @@ class PluginRiskTest(unittest.TestCase):
         self.assertIn("## Риски", out["context"])
         self.assertIn("риски:", out["context"])
 
+    def test_post_tool_call_summary_uses_code_gate_when_plan_ok_in_design(self) -> None:
+        # plan-gate ok, но code-gate не ok (нет Решение/Проверка/критерий), design.md нет => stage=design
+        plan_only = """## R1 — Рестарт
+- Категория: Рестарт/состояние
+- Неопределённость: рестарт
+- Статус: допущение
+- Источник/допущение: память
+- Решение:
+- Проверка/критерий:
+- Команда:
+- Результат:
+- Причина:
+
+## R2 — Время
+- Категория: время/догон
+- Неопределённость: догон
+- Статус: найдено
+- Источник/допущение: код
+- Решение:
+- Проверка/критерий:
+- Команда:
+- Результат:
+- Причина:
+
+## R3 — Идемпотентность
+- Категория: идемпотентность
+- Неопределённость: повтор
+- Статус: ответ
+- Источник/допущение: человек
+- Решение:
+- Проверка/критерий:
+- Команда:
+- Результат:
+- Причина:
+
+## R4 — Частичный сбой
+- Категория: частичный сбой/таймаут
+- Неопределённость: таймаут
+- Статус: допущение
+- Источник/допущение: сеть
+- Решение:
+- Проверка/критерий:
+- Команда:
+- Результат:
+- Причина:
+
+## R5 — Чужие данные
+- Категория: чужие данные
+- Неопределённость: чужой доступ
+- Статус: N/A
+- Источник/допущение: локально
+- Решение:
+- Проверка/критерий:
+- Команда:
+- Результат: N/A
+- Причина: один пользователь
+
+## R6 — No-op
+- Категория: no-op
+- Неопределённость: пустой повтор
+- Статус: допущение
+- Источник/допущение: логика
+- Решение:
+- Проверка/критерий:
+- Команда:
+- Результат:
+- Причина:
+"""
+        self.write("risks.md", plan_only)
+        ctx = self.ctx("enforce")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        ctx.hooks["post_tool_call"](tool_name="read_file", args={"path": "risks.md"})
+        state = json.loads((self.root / ".sdlc-risk" / "state.json").read_text(encoding="utf-8"))
+        summary = state.get("risk_summary", "")
+        self.assertIn("закрой первый блокер", summary)
+        self.assertNotIn("можно писать design.md", summary)
+
     def test_broken_risks_is_blocker_text_not_exception(self) -> None:
         self.write("risks.md", "## R1\n- Статус: открыто\n")
         ctx = self.ctx("enforce")
@@ -195,6 +273,55 @@ class PluginRiskTest(unittest.TestCase):
         state = json.loads((self.root / ".sdlc-risk" / "state.json").read_text(encoding="utf-8"))
         self.assertEqual(state["command_runs"], {})
 
+    def test_command_credit_accepts_python_pytest_alias(self) -> None:
+        """Агент часто пишет python3 -m pytest, а в рисках pytest -q (и наоборот)."""
+        self.ready_verify()
+        # В рисках команда записана как `pytest -q`
+        risks = RISKS_OK.replace("- Команда: python3 -m pytest -q", "- Команда: pytest -q")
+        risks = risks.replace("- Результат:\n", "- Результат: pass\n")
+        self.write("risks.md", risks)
+        ctx = self.ctx("enforce")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        # Реально запускают python3 -m pytest -q
+        ctx.hooks["post_tool_call"](tool_name="terminal", args={"command": "python3 -m pytest -q"})
+        res = ctx.hooks["pre_verify"](task_id="main")
+        self.assertIsNone(res)
+        reports = list((self.root / ".sdlc-risk" / "reports").glob("*.md"))
+        self.assertEqual(len(reports), 1)
+
+    def test_command_not_credited_message_shows_expected_and_seen(self) -> None:
+        self.ready_verify()
+        risks = RISKS_OK.replace("- Результат:\n", "- Результат: pass\n")
+        self.write("risks.md", risks)
+        ctx = self.ctx("enforce")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        # Запускаем другую команду
+        ctx.hooks["post_tool_call"](tool_name="terminal", args={"command": "echo ok"})
+        nudge = ctx.hooks["pre_verify"](task_id="main")
+        self.assertEqual(nudge["action"], "continue")
+        self.assertIn("Ожидалась команда", nudge["message"])
+        self.assertIn("Засчитаны после hash", nudge["message"])
+        self.assertIn("echo ok", nudge["message"])
+
+    def test_verify_budget_exhausted_marks_incomplete(self) -> None:
+        self.ready_verify()
+        ctx = self.ctx("enforce")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        for _ in range(plugin.MAX_VERIFY_NUDGES):
+            res = ctx.hooks["pre_verify"](task_id="main")
+            self.assertEqual(res["action"], "continue")
+        # budget exhausted -> None, but state/report must mark incomplete
+        self.assertIsNone(ctx.hooks["pre_verify"](task_id="main"))
+        state = json.loads((self.root / ".sdlc-risk" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["verify_incomplete"]["stage"], "verify")
+        reports = list((self.root / ".sdlc-risk" / "reports").glob("*.md"))
+        self.assertEqual(len(reports), 1)
+        text = reports[0].read_text(encoding="utf-8")
+        self.assertIn("incomplete", text)
+
     def test_repeat_limit_in_verify_enforce_blocks(self) -> None:
         self.ready_verify()
         ctx = self.ctx("enforce")
@@ -240,6 +367,27 @@ class PluginRiskTest(unittest.TestCase):
         # code_hash не должен появиться как побочный эффект post_tool_call
         self.assertEqual(state.get("code_hash"), "")
 
+    def test_corrupt_state_advisory_does_not_block_pre_tool_call(self) -> None:
+        self.ready_code()
+        ctx = self.ctx("advisory")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        state_path = self.root / ".sdlc-risk" / "state.json"
+        state_path.write_text("{broken", encoding="utf-8")
+        res = ctx.hooks["pre_tool_call"](tool_name="read_file", args={"path": "x"})
+        self.assertIsNone(res)
+
+    def test_corrupt_state_pre_verify_enforce_nudges_not_fail_open(self) -> None:
+        self.ready_verify()
+        ctx = self.ctx("enforce")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        state_path = self.root / ".sdlc-risk" / "state.json"
+        state_path.write_text("{broken", encoding="utf-8")
+        res = ctx.hooks["pre_verify"](task_id="main")
+        self.assertEqual(res["action"], "continue")
+        self.assertIn("поврежден", res["message"].lower())
+
     def test_pre_verify_nudges_on_incomplete_completion_then_reports(self) -> None:
         self.ready_verify()
         ctx = self.ctx("enforce")
@@ -265,6 +413,22 @@ class PluginRiskTest(unittest.TestCase):
         self.assertEqual(len(reports), 1)
         text = reports[0].read_text(encoding="utf-8")
         self.assertIn("## Риски", text)
+
+    def test_pre_verify_budget_exhausted_not_verify_writes_incomplete_report(self) -> None:
+        # No risks/design => stage is design, not verify.
+        ctx = self.ctx("enforce")
+        plugin.register(ctx)
+        ctx.hooks["on_session_start"](session_id="s1")
+        for _ in range(plugin.MAX_VERIFY_NUDGES):
+            res = ctx.hooks["pre_verify"](task_id="main")
+            self.assertEqual(res["action"], "continue")
+        self.assertIsNone(ctx.hooks["pre_verify"](task_id="main"))
+        state = json.loads((self.root / ".sdlc-risk" / "state.json").read_text(encoding="utf-8"))
+        self.assertEqual(state["verify_incomplete"]["stage"], "design")
+        reports = list((self.root / ".sdlc-risk" / "reports").glob("*.md"))
+        self.assertEqual(len(reports), 1)
+        text = reports[0].read_text(encoding="utf-8")
+        self.assertIn("incomplete", text)
 
 
 if __name__ == "__main__":

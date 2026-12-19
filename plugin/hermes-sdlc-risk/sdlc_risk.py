@@ -124,6 +124,35 @@ def normalize_command(text: Any) -> str:
     return " ".join(text.strip().split())
 
 
+_PYTHON_EXE = re.compile(r"^(?:python(?:3(?:\.\d+)?)?|py)$")
+_PYTEST_EXE = re.compile(r"^(?:pytest(?:\.py)?)$")
+
+
+def canonical_command(text: Any) -> str:
+    """Канонизация для сопоставления команд зачёта.
+
+    Сверх whitespace-нормализации выравнивает только безопасные эквиваленты
+    запуска pytest: `python3 -m pytest ...` / `python -m pytest ...` / `pytest ...`.
+    Не угадывает семантику произвольных shell-команд.
+    """
+    cmd = normalize_command(text) if isinstance(text, str) else (text if isinstance(text, str) else "")
+    if not isinstance(text, str):
+        # допускаем уже нормализованные строки из state
+        cmd = " ".join(str(text).strip().split()) if text is not None else ""
+    else:
+        cmd = normalize_command(text)
+    if not cmd:
+        return ""
+    parts = cmd.split()
+    if len(parts) >= 3 and _PYTHON_EXE.match(parts[0]) and parts[1] == "-m" and _PYTEST_EXE.match(parts[2]):
+        parts = ["pytest", *parts[3:]]
+    elif parts and _PYTEST_EXE.match(parts[0]):
+        parts = ["pytest", *parts[1:]]
+    if parts and parts[0].startswith("./") and len(parts[0]) > 2:
+        parts[0] = parts[0][2:]
+    return " ".join(parts)
+
+
 def normalize_status(value: str) -> str:
     raw = _norm(value)
     if not raw:
@@ -344,17 +373,36 @@ def _code_blockers(doc: RisksDoc) -> List[Dict[str, str]]:
 def _credited_run(runs: Mapping[str, Any], command: str, code_hash: str) -> Optional[Mapping[str, Any]]:
     if not command or not code_hash:
         return None
+    expected = canonical_command(command)
     for value in runs.values():
         if not isinstance(value, Mapping):
             continue
         cmd = str(value.get("command") or "")
-        if cmd == command and str(value.get("hash") or "") == code_hash:
+        same_hash = str(value.get("hash") or "") == code_hash
+        if not same_hash:
+            continue
+        if cmd == command or (expected and canonical_command(cmd) == expected):
             return value
     # backward compat: old key was the command itself
     value = runs.get(command)
     if isinstance(value, Mapping) and str(value.get("hash") or "") == code_hash:
         return value
     return None
+
+
+def _credited_commands_for_hash(runs: Mapping[str, Any], code_hash: str) -> list[str]:
+    out: list[str] = []
+    if not code_hash or not isinstance(runs, Mapping):
+        return out
+    for value in runs.values():
+        if not isinstance(value, Mapping):
+            continue
+        if str(value.get("hash") or "") != code_hash:
+            continue
+        cmd = str(value.get("command") or "").strip()
+        if cmd and cmd not in out:
+            out.append(cmd)
+    return out
 
 
 def _completion_blockers(doc: RisksDoc, code_hash: str, command_runs: Mapping[str, Any]) -> List[Dict[str, str]]:
@@ -376,7 +424,7 @@ def _completion_blockers(doc: RisksDoc, code_hash: str, command_runs: Mapping[st
             if other is None:
                 continue
             other_cmd = other.command
-            if cmd and other_cmd and cmd != other_cmd:
+            if cmd and other_cmd and canonical_command(cmd) != canonical_command(other_cmd):
                 blockers.append(_blocker(rid, "Covers", "covers_command_mismatch",
                                          f"{rid}: команда не совпадает с {covered} при covers ({cmd!r} != {other_cmd!r})"))
 
@@ -405,8 +453,13 @@ def _completion_blockers(doc: RisksDoc, code_hash: str, command_runs: Mapping[st
                 continue
             run = _credited_run(runs, command, current_hash)
             if run is None:
+                credited = _credited_commands_for_hash(runs, current_hash)
+                seen = ", ".join(credited[:3]) if credited else "(нет)"
+                more = "" if len(credited) <= 3 else f" (+ещё {len(credited) - 3})"
                 blockers.append(_blocker(rid, "Команда", "command_not_credited",
-                                         f"{rid}: команда не запускалась после текущего code_hash ({current_hash or 'нет hash'})"))
+                                         f"{rid}: команда не запускалась после текущего code_hash ({current_hash or 'нет hash'}). "
+                                         f"Ожидалась команда: {command!r}. Засчитаны после hash: {seen}{more}. "
+                                         f"Скопируйте команду из risks.md и запустите её после последней правки кода."))
                 continue
             if result in {RESULT_FAIL, RESULT_INFRA}:
                 if not reason:
@@ -474,6 +527,26 @@ def inspect_completion(doc: RisksDoc, code_hash: str, command_runs: Mapping[str,
     return Gate(ok=not blockers, blockers=blockers, counters=counters, next_step=next_step, stage="verify")
 
 
+FORMAT_HINT = (
+    "Формат risks.md: `## R1 — имя` + поля "
+    "`Категория/Неопределённость/Статус/Источник/допущение/Решение/"
+    "Проверка/критерий/Covers/Команда/Результат/Причина`."
+)
+
+
+def _format_hint_for(blockers: List[Dict[str, str]]) -> str:
+    if not blockers:
+        return ""
+    codes = {str(b.get("code") or "") for b in blockers}
+    structural = {
+        "missing", "empty", "missing_header", "unknown_field", "duplicate_field",
+        "bad_status", "bad_result", "missing_field", "bad_cover", "unknown_cover",
+    }
+    if codes & structural:
+        return FORMAT_HINT
+    return ""
+
+
 def summary(gate: Gate, path: str = RISKS_FILE) -> str:
     """Короткая сводка для pre_llm_call (<=8 строк)."""
     counters = gate.counters or {}
@@ -490,6 +563,9 @@ def summary(gate: Gate, path: str = RISKS_FILE) -> str:
         f"следующий шаг: {gate.next_step or '-'}",
         f"файл: {path}",
     ]
+    hint = _format_hint_for(gate.blockers or [])
+    if hint:
+        lines.append(f"формат: {hint}")
     # гарантируем <=8 строк
     return "\n".join(lines[:8])
 
