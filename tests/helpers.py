@@ -18,21 +18,38 @@ PLUGIN_DIR = REPO / "plugin" / "hermes-sdlc"
 PKG = "hermes_sdlc_under_test"
 
 
-def load():
-    if PKG in sys.modules:
-        return sys.modules[PKG]
+def _load_from(plugin_dir: Path, pkg: str):
+    if pkg in sys.modules:
+        return sys.modules[pkg]
     spec = importlib.util.spec_from_file_location(
-        PKG, PLUGIN_DIR / "__init__.py", submodule_search_locations=[str(PLUGIN_DIR)])
+        pkg, plugin_dir / "__init__.py", submodule_search_locations=[str(plugin_dir)])
     module = importlib.util.module_from_spec(spec)
-    module.__package__ = PKG
-    sys.modules[PKG] = module
+    module.__package__ = pkg
+    sys.modules[pkg] = module
     spec.loader.exec_module(module)
     return module
+
+
+def load():
+    return _load_from(PLUGIN_DIR, PKG)
 
 
 def sub(name: str):
     load()
     return importlib.import_module(f"{PKG}.{name}")
+
+
+RISK_PLUGIN_DIR = REPO / "plugin" / "hermes-sdlc-risk"
+RISK_PKG = "hermes_sdlc_risk_under_test"
+
+
+def load_risk():
+    return _load_from(RISK_PLUGIN_DIR, RISK_PKG)
+
+
+def sub_risk(name: str):
+    load_risk()
+    return importlib.import_module(f"{RISK_PKG}.{name}")
 
 
 class FakeCtx:
