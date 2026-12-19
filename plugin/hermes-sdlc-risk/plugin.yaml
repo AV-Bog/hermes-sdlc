@@ -1,0 +1,17 @@
+name: hermes-sdlc-risk
+version: 0.4.0
+description: "Этапы разработки + риск-гейт: risks.md/design.md фиксируют неопределённости и проверки до кода и завершения."
+author: "Богданова Арина"
+license: MIT
+hooks:
+  - on_session_start
+  - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - pre_verify
+provides_hooks:
+  - on_session_start
+  - pre_llm_call
+  - pre_tool_call
+  - post_tool_call
+  - pre_verify
