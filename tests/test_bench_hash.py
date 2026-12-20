@@ -16,7 +16,8 @@ import unittest
 from pathlib import Path
 from unittest import mock
 
-BENCH = Path(__file__).resolve().parent.parent / "bench"
+ROOT = Path(__file__).resolve().parent.parent
+BENCH = ROOT / "bench"
 if str(BENCH) not in sys.path:
     sys.path.insert(0, str(BENCH))
 
@@ -58,16 +59,24 @@ class TreeHashTest(unittest.TestCase):
 
 
 class ComputeBenchHashesTest(unittest.TestCase):
+    def _graders_available(self) -> bool:
+        return all((ROOT / "bench/tasks" / task / "grader.py").is_file() for task in bench_hash.TASKS)
+
     def test_real_tasks_have_all_hashes(self) -> None:
         for task in bench_hash.TASKS:
             prov = bench_hash.compute_bench_hashes(task, "deepseek")
             self.assertEqual(prov["schema"], bench_hash.SCHEMA)
             for field in bench_hash.HASH_FIELDS:
                 value = prov[field]
+                if field == "grader_sha256" and not (ROOT / "bench/tasks" / task / "grader.py").is_file():
+                    self.assertIsNone(value, f"{task}.{field}")
+                    continue
                 self.assertIsInstance(value, str, f"{task}.{field}")
                 self.assertEqual(len(value), 64, f"{task}.{field}")
 
     def test_fixture_hash_shared_between_tasks(self) -> None:
+        if not self._graders_available():
+            self.skipTest("graders are not published in this checkout")
         left = bench_hash.compute_bench_hashes("schedule-sync", "deepseek")
         right = bench_hash.compute_bench_hashes("spbu-timetable-bot", "deepseek")
         self.assertEqual(left["fixture_sha256"], right["fixture_sha256"])

@@ -58,6 +58,8 @@ class BenchPermissionsTest(unittest.TestCase):
     def test_grader_write_helpers_permissions(self):
         import importlib.util
         grader_path = ROOT / "bench/tasks/schedule-sync/grader.py"
+        if not grader_path.is_file():
+            self.skipTest("grader is not published in this checkout")
         spec = importlib.util.spec_from_file_location("sched_grader", grader_path)
         mod = importlib.util.module_from_spec(spec)
         assert spec.loader is not None
