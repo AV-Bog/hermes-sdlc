@@ -1,8 +1,89 @@
 # hermes-sdlc
 
+[![CI](https://github.com/AV-Bog/hermes-sdlc/actions/workflows/ci.yml/badge.svg)](https://github.com/AV-Bog/hermes-sdlc/actions/workflows/ci.yml)
+[![Python 3.11+](https://img.shields.io/badge/python-3.11%2B-blue.svg)](pyproject.toml)
+[![License: MIT](https://img.shields.io/badge/license-MIT-green.svg)](LICENSE)
+
 Плагин для Hermes Agent, который ведёт агента по этапам разработки: этап меняется, когда
 появляется артефакт нужного вида, а действие, несовместимое с этапом, блокируется до
 исполнения.
+
+## Требования
+
+- **Python 3.11+**: CI прогоняет тесты и линтер на 3.11, 3.12, 3.13 и 3.14; в разработке
+  используется Python 3.14. Плагин не требует сторонних рантайм-зависимостей.
+- **Hermes Agent v0.21.4**: плагин грузится в процесс Hermes из
+  `$HERMES_HOME/plugins/hermes-sdlc/` и регистрирует хуки; справка по хукам и версии Hermes — в
+  [docs/decisions.md](docs/decisions.md). Версии Hermes вне этого контекста не проверялись.
+- **Для разработки**: `pytest` и `ruff` из [requirements-dev.txt](requirements-dev.txt).
+
+## Быстрый старт / Установка
+
+```bash
+git clone https://github.com/AV-Bog/hermes-sdlc.git
+cd hermes-sdlc
+
+# Плагин грузится из дома Hermes, а не из каталога репозитория.
+mkdir -p "$HERMES_HOME/plugins" "$HERMES_HOME/skills/sdlc-stages"
+cp -R plugin/hermes-sdlc "$HERMES_HOME/plugins/"
+cp plugin/hermes-sdlc/SKILL.md "$HERMES_HOME/skills/sdlc-stages/SKILL.md"
+```
+
+В `$HERMES_HOME/config.yaml` включите плагин и задайте режим:
+
+```yaml
+plugins:
+  enabled: [hermes-sdlc]
+  entries:
+    hermes-sdlc:
+      settings:
+        mode: enforce   # enforce блокирует, advisory только напоминает, off не регистрирует хуки
+        root: .         # корень проекта, относительно рабочего каталога агента
+```
+
+Проверка установки:
+
+```bash
+hermes plugins doctor plugin/hermes-sdlc
+```
+
+Для риск-гейта вместо `hermes-sdlc` ставьте `plugin/hermes-sdlc-risk/` и включайте
+`hermes-sdlc-risk`; это отдельное плечо, а не замена основного плагина.
+
+## Пример использования
+
+Минимальный сценарий — обычная задача в каталоге проекта. Агент на этапе `design` пишет
+`design.md` с обязательными разделами и списком файлов:
+
+```markdown
+# План
+
+## Функциональность
+
+Сервис складывает задачи в очередь и отдаёт результат по HTTP.
+
+## Требования
+
+- Задача не теряется между запросами.
+
+## Архитектура
+
+Обработчик HTTP и хранилище задач в памяти.
+
+Файлы:
+- src/app.py
+- tests/test_app.py
+
+## Вопросы и допущения
+
+- Хранение в памяти: уточнить у человека.
+```
+
+Дальше плагин сам выводит этап из файлов: пока `design.md` невалиден, код блокируется;
+когда все объявленные файлы появились на диске, наступает `verify` и хук `pre_verify` не даёт
+завершиться до проверки. В `advisory` те же правила только напоминаются. Служебные отметки и
+журнал пишутся в `.sdlc-service/` дома Hermes и `.sdlc/` проекта. Скил `sdlc-stages` задаёт
+порядок работы задачи → архитектура → код → проверка.
 
 ## Зачем
 
@@ -37,7 +118,7 @@
 - completion gate: завершение только когда у каждого `R#` есть результат; `pass/fail/infra` засчитываются только при команде, запущенной после текущего `code_hash`;
 - ограничения (контракт): проверяется структура/прослеживаемость, не смысл/полнота; кредит = факт запуска после `code_hash` (не exit code/успех; `exit_status` только диагностика); каноническая команда — строка `terminal command/cmd` или строковая `execute_code code/command`, нормализация только whitespace; нестроковые `execute_code` — `unscored`; `Covers` — справка, автокредита нет (при ссылке covers команды должны совпасть). Path-gate только для file tools (`write_file/patch/V4A`); `terminal/execute_code` в verify разрешены и не фильтруются по содержимому args, обход file-guard через shell/code — осознанное ограничение. Реальный контроль — песочница/стенд (read-only mount `design.md`/`risks.md` в verify + аудит записей); seed-тесты — снимок/откат.
 
-## Что в репозитории
+## Структура и документация
 
 | Путь | Что |
 |---|---|
@@ -45,12 +126,29 @@
 | `plugin/hermes-sdlc/` | плагин: этап по файлам проекта, права белым списком, блокировка, режим `advisory` |
 | `plugin/hermes-sdlc/SKILL.md` | скил `sdlc-stages`: порядок работы - задача → архитектура → код → проверка; текст один на плечи `skill`, `advisory`, `enforce` |
 | `plugin/hermes-sdlc-risk/` | новое плечо 0.4.0: этапы + риск-гейт (`risks.md` + `design.md`), проверка структуры/прослеживаемости |
-| `tests/` | тесты плагина: корень, разбор `design.md`, права, регистрация хуков (`python3 -m unittest discover -s tests -t tests`) |
+| `tests/` | тесты плагина: корень, разбор `design.md`, права, регистрация хуков (`python3 -m pytest -q`) |
+| `.github/workflows/ci.yml` | CI: линт и тесты на Python 3.11–3.14 при push и pull request в `main` |
+| `pyproject.toml`, `requirements-dev.txt` | конфигурация ruff и dev-зависимости (`pytest`, `ruff`) |
 | `bench/` | песочница и замер: плечи, изоляция, судья |
 | `bench/tasks/schedule-sync/` | задача: синхронизация расписания вуза с Яндекс Календарём; поведенческий grader на локальных копиях сайта и календаря |
 | `bench/tasks/spbu-timetable-bot/` | задача: Telegram-бот расписания СПбГУ; плашки/навигация как на сайте вуза, выдача расписания |
 | `bench/fixtures/` | локальные копии `timetable.spbu.ru` и Яндекс Календаря для детерминированных проверок без сети |
 | `bench/spike/` | одноразовый плагин-пробник и сценарии спайка M0 |
+
+## Запуск тестов
+
+Каноническая команда для юнит-тестов — `python3 -m pytest -q`; её же выполняет CI.
+`unittest discover` больше не используется: тесты написаны на `unittest`, но запускаются через
+pytest — один способ запуска локально и в CI.
+
+```bash
+python3 -m pip install -r requirements-dev.txt
+ruff check .            # обязательный линт, те же правила что в CI
+python3 -m pytest -q    # падение тестов = падение job
+```
+
+Сейчас 205 зелёных тестов. Тесты загружают плагин так же, как Hermes (`hermes_plugins.<slug>`),
+и не требуют установленного Hermes или ключей API.
 
 ## Статус
 
@@ -91,4 +189,6 @@ Kimi треснула (`HTTP 429`, 5-hour usage limit), остальные пр�
 `python3 bench/validate_runs.py --profile deepseek` (до завершения 80 прогонов exit code 1 —
 ожидаемое состояние), сводка — `python3 bench/aggregate.py --profile deepseek`.
 
-Лицензия MIT.
+## Лицензия
+
+Проект распространяется по лицензии MIT. Полный текст — в файле [LICENSE](LICENSE).

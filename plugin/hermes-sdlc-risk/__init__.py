@@ -19,7 +19,7 @@ from . import sdlc_protect as protect
 from . import sdlc_risk as risk_mod
 from . import sdlc_state as state_mod
 from . import sdlc_stage as stage
-from .sdlc_guard import Verdict, check, stage_label
+from .sdlc_guard import check, stage_label
 from .sdlc_root import resolve_root
 from .sdlc_stage import DESIGN, DESIGN_FILE, RISKS_FILE, VERIFY, detect_stage
 

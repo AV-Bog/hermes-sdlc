@@ -1,0 +1,16 @@
+# Конфигурация линтера. Пакетом проект не собирается: плагин копируется в HERMES_HOME,
+# поэтому здесь только настройки ruff.
+[tool.ruff]
+target-version = "py311"
+# Стенд, снимки прогонов, фикстуры и мутанты — не первый код проекта: они намеренно
+# содержат «плохие» примеры для замера и не участвуют в обязательном линте.
+extend-exclude = [
+    "bench/docker/.context",
+    "bench/fixtures",
+    "bench/runs",
+    "bench/solutions",
+    "bench/spike",
+]
+
+[tool.ruff.lint]
+select = ["E4", "E7", "E9", "F"]

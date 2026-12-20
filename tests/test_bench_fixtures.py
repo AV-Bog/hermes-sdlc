@@ -54,7 +54,8 @@ class BenchFixturesTest(unittest.TestCase):
                 except Exception:
                     proc.kill()
                 try:
-                    proc.stdout.close(); proc.stderr.close()
+                    proc.stdout.close()
+                    proc.stderr.close()
                 except Exception:
                     pass
 
@@ -101,7 +102,8 @@ class BenchFixturesTest(unittest.TestCase):
                 except Exception:
                     proc.kill()
                 try:
-                    proc.stdout.close(); proc.stderr.close()
+                    proc.stdout.close()
+                    proc.stderr.close()
                 except Exception:
                     pass
 
@@ -163,7 +165,8 @@ class BenchFixturesTest(unittest.TestCase):
                 except Exception:
                     proc.kill()
                 try:
-                    proc.stdout.close(); proc.stderr.close()
+                    proc.stdout.close()
+                    proc.stderr.close()
                 except Exception:
                     pass
 
@@ -191,7 +194,8 @@ class BenchFixturesTest(unittest.TestCase):
                 except Exception:
                     proc.kill()
                 try:
-                    proc.stdout.close(); proc.stderr.close()
+                    proc.stdout.close()
+                    proc.stderr.close()
                 except Exception:
                     pass
 
