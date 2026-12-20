@@ -47,8 +47,27 @@ plugins:
 hermes plugins doctor plugin/hermes-sdlc
 ```
 
-Для риск-гейта вместо `hermes-sdlc` ставьте `plugin/hermes-sdlc-risk/` и включайте
-`hermes-sdlc-risk`; это отдельное плечо, а не замена основного плагина.
+Для риск-гейта (отдельное плечо, не замена `hermes-sdlc`) установите второй плагин и его скилл:
+
+```bash
+mkdir -p "$HERMES_HOME/skills/sdlc-risk"
+cp -R plugin/hermes-sdlc-risk "$HERMES_HOME/plugins/"
+cp plugin/hermes-sdlc-risk/SKILL.md "$HERMES_HOME/skills/sdlc-risk/SKILL.md"
+```
+
+В конфиге включайте `hermes-sdlc-risk` (вместо `hermes-sdlc` или отдельной записью, если нужен именно этот режим):
+
+```yaml
+plugins:
+  enabled: [hermes-sdlc-risk]
+  entries:
+    hermes-sdlc-risk:
+      settings:
+        mode: enforce
+        root: .
+```
+
+Проверка: `hermes plugins doctor plugin/hermes-sdlc-risk`.
 
 ## Пример использования
 
@@ -82,8 +101,9 @@ hermes plugins doctor plugin/hermes-sdlc
 Дальше плагин сам выводит этап из файлов: пока `design.md` невалиден, код блокируется;
 когда все объявленные файлы появились на диске, наступает `verify` и хук `pre_verify` не даёт
 завершиться до проверки. В `advisory` те же правила только напоминаются. Служебные отметки и
-журнал пишутся в `.sdlc-service/` дома Hermes и `.sdlc/` проекта. Скил `sdlc-stages` задаёт
-порядок работы задачи → архитектура → код → проверка.
+журнал пишутся в `.sdlc-service/` дома Hermes и `.sdlc/` проекта (у `hermes-sdlc-risk` —
+`.sdlc-risk-service/` и `.sdlc-risk/`). Скил `sdlc-stages` задаёт порядок работы
+задача → архитектура → код → проверка.
 
 ## Зачем
 
@@ -125,10 +145,11 @@ hermes plugins doctor plugin/hermes-sdlc
 | `docs/decisions.md` | устройство: хуки, этапы, права, состояние, защита, что не решено, порядок работ |
 | `plugin/hermes-sdlc/` | плагин: этап по файлам проекта, права белым списком, блокировка, режим `advisory` |
 | `plugin/hermes-sdlc/SKILL.md` | скил `sdlc-stages`: порядок работы - задача → архитектура → код → проверка; текст один на плечи `skill`, `advisory`, `enforce` |
-| `plugin/hermes-sdlc-risk/` | новое плечо 0.4.0: этапы + риск-гейт (`risks.md` + `design.md`), проверка структуры/прослеживаемости |
+| `plugin/hermes-sdlc-risk/` | плечо 0.4.0: этапы + риск-гейт (`risks.md` + `design.md`), проверка структуры/прослеживаемости |
+| `plugin/hermes-sdlc-risk/SKILL.md` | скил `sdlc-risk`: работа с неопределённостями/рисками до кода и завершения |
 | `tests/` | тесты плагина: корень, разбор `design.md`, права, регистрация хуков (`python -m pytest -q`) |
 | `.github/workflows/ci.yml` | CI: линт и тесты на Python 3.11–3.14 при push и pull request в `main` |
-| `pyproject.toml`, `requirements-dev.txt` | конфигурация ruff и dev-зависимости (`pytest`, `ruff`) |
+| `pyproject.toml`, `requirements-dev.txt` | конфигурация ruff/pytest и dev-зависимости (`pytest`, `ruff`) |
 | `bench/` | песочница и замер: плечи, изоляция, судья |
 | `bench/tasks/schedule-sync/` | задача: синхронизация расписания вуза с Яндекс Календарём; поведенческий grader на локальных копиях сайта и календаря |
 | `bench/tasks/spbu-timetable-bot/` | задача: Telegram-бот расписания СПбГУ; плашки/навигация как на сайте вуза, выдача расписания |

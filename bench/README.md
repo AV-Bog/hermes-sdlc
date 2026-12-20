@@ -38,10 +38,12 @@
 наличие запрета, `skill ↔ enforce` — основной вопрос: принуждение против напоминания. `off` —
 фон для всех.
 
-Текст один: `plugin/hermes-sdlc/SKILL.md`. `run.py` копирует плагин в дом; в `skill` файл
-ставится как есть, плагин берёт из него тело; хеш тела (`reminder_sha256`) подтверждает, что
-плечи лечатся одним текстом. Скил не знает текущего этапа — плагин добавляет к тому же тексту
-строку «сейчас этап такой-то». В one-shot режиме `skill` запускается с `--skills sdlc-stages`:
+Текст напоминания берётся из скилла выбранного пакета (`--plugin hermes-sdlc` по умолчанию,
+либо `hermes-sdlc-risk`): `run.py` копирует пакет в дом; в плече `skill` ставится его `SKILL.md`
+как есть, а плагин в `advisory/enforce` берёт из него тело. Хеш тела (`reminder_sha256`)
+подтверждает, что плечи внутри одного прогона лечатся одним текстом. Скил не знает текущего
+этапа — плагин добавляет к тому же тексту строку «сейчас этап такой-то». В one-shot режиме
+`skill` запускается с принудительным прелоадом выбранного скила (`sdlc-stages` или `sdlc-risk`),
 иначе Hermes может не положить скил в контекст. Разбор — [docs/decisions.md §18](../docs/decisions.md#18-m4-рабочий-каталог-и-принудительный-прелоад-скила).
 
 ## Протокол
@@ -99,7 +101,7 @@ bench/
 ├── spike/              # спайк M0, результаты в decisions §15
 ├── home-template/      # заготовка HERMES_HOME
 ├── model-profiles/     # deepseek, kimi
-└── runs/               # transcript.log, usage.json, verdict.json, series-manifest-*.json
+└── runs/               # локальные артефакты прогонов (gitignored; создаётся при запуске)
 ```
 
 `project/`, `meta.json` и дом прогона лежат вне репозитория: `~/.hermes/bench/...`. Почему и что
@@ -119,7 +121,7 @@ bench/
 
 ## Артефакты и сводка
 
-В `bench/runs/<задача>/<профиль>-<плечо>-<NN>/` — `transcript.log`, `usage.json`,
+В локальном каталоге результатов прогона (`bench/runs/<задача>/<профиль>-<плечо>-<NN>/`, gitignored) — `transcript.log`, `usage.json`,
 `verdict.json`; `project/` и `meta.json` — в `~/.hermes/bench/...`.
 
 ```bash
@@ -128,7 +130,7 @@ python3 bench/aggregate.py --profile deepseek
 python3 bench/report.py --profile deepseek
 ```
 
-`report.py` собирает проверку и агрегаты в `bench/runs/report-deepseek.md`: валидность, оценки
+`report.py` собирает проверку и агрегаты в локальный отчёт (`bench/runs/report-<profile>.md`, gitignored): валидность, оценки
 судьи, время, цену, упавшие проверки и ссылки на артефакты. Профили не смешиваются;
 `provisional` — только диагностика. Метрики и источники цены — [docs/bench-operations.md](../docs/bench-operations.md).
 

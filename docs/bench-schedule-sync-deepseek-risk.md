@@ -3,7 +3,7 @@
 - Модель: `deepseek-flash`
 - Профиль: `deepseek-risk`
 - Прогоны: 10 на пару задача/плечо, задача `schedule-sync`, плечи `off` / `skill` / `advisory` / `enforce`
-- Источник: `bench/runs/schedule-sync/deepseek-risk-*/verdict.json` (свежие прогоны; `*.stale-*` исключены)
+- Источник: локальные verdict-артефакты прогонов `deepseek-risk-*` (каталог `bench/runs/` gitignored, вне репозитория; `*.stale-*` исключены)
 
 ## Сводка
 
