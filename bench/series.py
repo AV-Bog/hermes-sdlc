@@ -35,12 +35,13 @@ PRINT_LOCK = threading.Lock()
 
 
 def load_fixed_env() -> None:
-    """Подхватить зафиксированную среду образа из bench/docker/.env.
+    """Подхватить зафиксированную среду образа из bench/docker/image-digest.
 
-    Compose читает этот файл сам, а хостовые `series.py`/`resume.py` должны
-    видеть тот же BENCH_IMAGE_DIGEST при создании манифеста серии.
+    Файл не называется .env: он не секрет, а фиксированный digest образа. Compose
+    читает его через --env-file, а хостовые `series.py`/`resume.py` — напрямую,
+    чтобы видеть тот же BENCH_IMAGE_DIGEST при создании манифеста серии.
     """
-    env_file = BENCH / "docker" / ".env"
+    env_file = BENCH / "docker" / "image-digest"
     if not env_file.is_file():
         return
     for line in env_file.read_text(encoding="utf-8").splitlines():

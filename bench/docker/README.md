@@ -15,9 +15,13 @@ chmod 600 bench/docker/secrets/deepseek.env
 
 # 3) Поднять Docker Desktop / docker daemon
 
-# 4) Собрать образ
-docker compose -f bench/docker/compose.yaml build
+# 4) Собрать образ (image-digest — фиксированный digest образа, не секрет)
+docker compose --env-file bench/docker/image-digest -f bench/docker/compose.yaml build
 ```
+
+`bench/docker/image-digest` хранит только `BENCH_IMAGE_DIGEST` (несекретный идентификатор образа)
+и намеренно не называется `.env`. Секреты лежат только в `bench/docker/secrets/*.env`
+(локально, игнорируются git).
 
 Перед финалом зафиксировать: digest базового образа, версию/commit `hermes`, digest собранного образа.
 
@@ -25,10 +29,10 @@ docker compose -f bench/docker/compose.yaml build
 
 ```bash
 # только сборка/проверка команды
-docker compose -f bench/docker/compose.yaml run --rm --no-deps runner python3 --version
+docker compose --env-file bench/docker/image-digest -f bench/docker/compose.yaml run --rm --no-deps runner python3 --version
 
 # dry-run одного прогона (модель не вызывается)
-docker compose -f bench/docker/compose.yaml run --rm runner \
+docker compose --env-file bench/docker/image-digest -f bench/docker/compose.yaml run --rm runner \
   python3 bench/run.py --task schedule-sync --arm off --n 1 --profile deepseek \
   --dry-run --isolation container --agent-user agent --grader-app-user app
 ```
@@ -38,7 +42,7 @@ docker compose -f bench/docker/compose.yaml run --rm runner \
 Запускать только осознанно. Один прогон = один контейнер:
 
 ```bash
-docker compose -f bench/docker/compose.yaml run --rm runner \
+docker compose --env-file bench/docker/image-digest -f bench/docker/compose.yaml run --rm runner \
   python3 bench/run.py --task schedule-sync --arm off --n 1 --profile deepseek \
   --isolation container --agent-user agent --grader-app-user app
 ```
