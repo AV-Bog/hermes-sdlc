@@ -126,7 +126,7 @@ hermes plugins doctor plugin/hermes-sdlc
 | `plugin/hermes-sdlc/` | плагин: этап по файлам проекта, права белым списком, блокировка, режим `advisory` |
 | `plugin/hermes-sdlc/SKILL.md` | скил `sdlc-stages`: порядок работы - задача → архитектура → код → проверка; текст один на плечи `skill`, `advisory`, `enforce` |
 | `plugin/hermes-sdlc-risk/` | новое плечо 0.4.0: этапы + риск-гейт (`risks.md` + `design.md`), проверка структуры/прослеживаемости |
-| `tests/` | тесты плагина: корень, разбор `design.md`, права, регистрация хуков (`python3 -m pytest -q`) |
+| `tests/` | тесты плагина: корень, разбор `design.md`, права, регистрация хуков (`python -m pytest -q`) |
 | `.github/workflows/ci.yml` | CI: линт и тесты на Python 3.11–3.14 при push и pull request в `main` |
 | `pyproject.toml`, `requirements-dev.txt` | конфигурация ruff и dev-зависимости (`pytest`, `ruff`) |
 | `bench/` | песочница и замер: плечи, изоляция, судья |
@@ -137,25 +137,25 @@ hermes plugins doctor plugin/hermes-sdlc
 
 ## Запуск тестов
 
-Каноническая команда для юнит-тестов — `python3 -m pytest -q`; её же выполняет CI.
+Каноническая команда для юнит-тестов — `python -m pytest -q`; её же выполняет CI.
 `unittest discover` больше не используется: тесты написаны на `unittest`, но запускаются через
 pytest — один способ запуска локально и в CI.
 
 ```bash
-python3 -m pip install -r requirements-dev.txt
+python -m pip install -r requirements-dev.txt
 ruff check .            # обязательный линт, те же правила что в CI
-python3 -m pytest -q    # падение тестов = падение job
+python -m pytest -q     # падение тестов = падение job
 ```
 
-Сейчас 205 зелёных тестов. Тесты загружают плагин так же, как Hermes (`hermes_plugins.<slug>`),
-и не требуют установленного Hermes или ключей API.
+Тесты загружают плагин так же, как Hermes (`hermes_plugins.<slug>`), и не требуют установленного
+Hermes или ключей API. Актуальное состояние тестов — бейдж CI в начале README.
 
 ## Статус
 
 M1 готов и проверен живыми прогонами 11 ноября 2026 (тогда было 44 теста и 4 хука — историческое
 значение M1). Текущая версия плагина — **0.3.0**, три этапа `design → code → verify`, пять хуков.
-**205 тестов зелёные** (`python3 -m pytest -q`), `hermes plugins doctor plugin/hermes-sdlc`
-подтверждает импорт и регистрацию пяти хуков.
+Юнит-тесты запускаются командой `python -m pytest -q` (результат — бейдж CI),
+`hermes plugins doctor plugin/hermes-sdlc` подтверждает импорт и регистрацию пяти хуков.
 
 M2 и M3 завершены: защита исходных тестов, автоматический вход в `verify`, состояние в `.sdlc/`,
 журнал, отчёт и контракт сбоев. После аудита закрыты симлинк-escape, абсолютные пути в плане,
