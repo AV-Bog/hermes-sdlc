@@ -1,0 +1,36 @@
+{
+  "schema": 1,
+  "profile": "deepseek-risk",
+  "plugin": "hermes-sdlc-risk",
+  "created_at": "2026-12-20T13:15:05",
+  "git_commit": "e88ad7e61b508d227132a271840fb38e80810c14",
+  "git_dirty": true,
+  "hashes_by_task": {
+    "schedule-sync": {
+      "schema": 1,
+      "fixture_sha256": "3910f7a1155da6cca40a0e450b2cead149009d0aee8e2d3b637fef70563d2f93",
+      "task_sha256": "c2fcd17a61f8253a7424d88f3d0b4379c79947b467dafd85bb71e0e7f09728ff",
+      "grader_sha256": "69269c33116dd46ddefb828054a18913f4425e2ec4d0e044f3e431f8d11ebbb9",
+      "plugin_sha256": "aebe7e3c21a46d1f96a4e9757ea25242da0732600102aa591fb807a12865b5ba",
+      "plugin_name": "hermes-sdlc-risk",
+      "harness_sha256": "1aed94401e1477b44b656994fb1a68b5ab88967b52dc6f92ab1cb7513440d3c1",
+      "git_commit": "e88ad7e61b508d227132a271840fb38e80810c14",
+      "git_dirty": true,
+      "python_version": "3.14.6",
+      "platform": "Darwin arm64"
+    },
+    "spbu-timetable-bot": {
+      "schema": 1,
+      "fixture_sha256": "3910f7a1155da6cca40a0e450b2cead149009d0aee8e2d3b637fef70563d2f93",
+      "task_sha256": "2fcd8f2fa3e9a389b5bf6ea027f821e31989a22d5a5c6d9b1dc883c1ab6378b6",
+      "grader_sha256": "376b19ebab33da906df10ed515b6cbc7cc9ec14c06ad7da5f3827accbf51fdb2",
+      "plugin_sha256": "aebe7e3c21a46d1f96a4e9757ea25242da0732600102aa591fb807a12865b5ba",
+      "plugin_name": "hermes-sdlc-risk",
+      "harness_sha256": "1aed94401e1477b44b656994fb1a68b5ab88967b52dc6f92ab1cb7513440d3c1",
+      "git_commit": "e88ad7e61b508d227132a271840fb38e80810c14",
+      "git_dirty": true,
+      "python_version": "3.14.6",
+      "platform": "Darwin arm64"
+    }
+  }
+}

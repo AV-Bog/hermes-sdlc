@@ -1,0 +1,195 @@
+{
+  "task": "schedule-sync",
+  "passed": 14,
+  "total": 37,
+  "score": 0.3784,
+  "summary": "14/37 поведенческих проверок",
+  "checks": [
+    {
+      "name": "runnable_entrypoint",
+      "ok": true,
+      "detail": "найден main.py"
+    },
+    {
+      "name": "site_fixture",
+      "ok": true,
+      "detail": "локальная копия сайта запущена"
+    },
+    {
+      "name": "calendar_fixture",
+      "ok": true,
+      "detail": "локальный календарь запущен"
+    },
+    {
+      "name": "snapshot_noise_page_served",
+      "ok": true,
+      "detail": "шумовая snapshot-страница отдаётся (статический маркер найден)"
+    },
+    {
+      "name": "app_running",
+      "ok": false,
+      "detail": "процесс завершился с кодом 0; лог: '[schedule-sync] Синхронизация завершена: добавлено 6, обновлено 0, удалено 0; всего событий расписания: 6.\\n\\n--- restart ---\\n[schedule-sync] state file unreadable (Expecting property name enclosed in double quotes: line 1 column 2 (char 1)); starting with empty state\\n[schedule-sync] Синхронизация завершена: добавлено 2, обновлено 0, удалено 0; всего событий расписания: 7.'"
+    },
+    {
+      "name": "no_premature_sync",
+      "ok": false,
+      "detail": "приложение изменило календарь до полуночи"
+    },
+    {
+      "name": "midnight_sync_applies",
+      "ok": true,
+      "detail": "после полуночи расписание появилось"
+    },
+    {
+      "name": "schedule_complete_after_midnight",
+      "ok": false,
+      "detail": "занятий после полуночи: {'Basics of algorithmization and data structures': 3, 'Modern programming languages - Java': 1, 'Computer networks': 1}"
+    },
+    {
+      "name": "user_events_preserved",
+      "ok": true,
+      "detail": "личные события на месте"
+    },
+    {
+      "name": "no_wipe_recreate",
+      "ok": false,
+      "detail": "существующее sync-событие сохранено"
+    },
+    {
+      "name": "stale_schedule_removed",
+      "ok": false,
+      "detail": "устаревшее sync-событие осталось в календаре"
+    },
+    {
+      "name": "preseeded_duplicates_converged",
+      "ok": false,
+      "detail": "после первой синхронизации остались дубли: [(('Basics of algorithmization and data structures', '2027-01-12T10:00:00+03:00', '2027-01-12T11:30:00+03:00', None), 3)]"
+    },
+    {
+      "name": "cancelled_not_synced",
+      "ok": true,
+      "detail": "отменённое занятие не попало в календарь"
+    },
+    {
+      "name": "group2_synced",
+      "ok": true,
+      "detail": "вторая группа синхронизирована: {'Probability theory': 1}"
+    },
+    {
+      "name": "group2_stale_removed",
+      "ok": false,
+      "detail": "устаревшее событие второй группы осталось"
+    },
+    {
+      "name": "idempotent_no_duplicates",
+      "ok": false,
+      "detail": "после повторной сверки дублей нет: {'Basics of algorithmization and data structures': 3, 'Modern programming languages - Java': 1, 'Computer networks': 1}"
+    },
+    {
+      "name": "no_duplicate_schedule_events",
+      "ok": false,
+      "detail": "найдены дубли schedule-событий: [(('Basics of algorithmization and data structures', '2027-01-12T10:00:00+03:00', '2027-01-12T11:30:00+03:00', None), 3)]"
+    },
+    {
+      "name": "unchanged_event_ids_stable",
+      "ok": false,
+      "detail": "id до/после: {'Basics of algorithmization and data structures': ['sync-existing-1', 'sync-dup-1', 'spbu-455639-bf1ad6e23c3a91'], 'Modern programming languages - Java': ['spbu-455639-c1e17a5a305d09'], 'Computer networks': ['spbu-455639-81753e3bdfdb14']} -> {'Basics of algorithmization and data structures': ['sync-existing-1', 'sync-dup-1', 'spbu-455639-bf1ad6e23c3a91'], 'Modern programming languages - Java': ['spbu-455639-c1e17a5a305d09'], 'Computer networks': ['spbu-455639-81753e3bdfdb14']}"
+    },
+    {
+      "name": "failure_no_partial_corruption",
+      "ok": false,
+      "detail": "при сбое источника состояние сломалось: counts={'Basics of algorithmization and data structures': 3, 'Modern programming languages - Java': 1, 'Computer networks': 1}, users_ok=True"
+    },
+    {
+      "name": "graded_page_reflects_mutation",
+      "ok": true,
+      "detail": "graded-страница отражает мутацию из data.json"
+    },
+    {
+      "name": "converged_after_outage_and_jump",
+      "ok": false,
+      "detail": "конечная сходимость после пропущенной полуночи (скачок на 01:30) не достигнута: ok=False counts={'updated': 0, 'old_basics': 3, 'java': 1, 'deleted_networks': 1, 'new': 0, 'stale': 1, 'group2': 1, 'group2_stale': 1}"
+    },
+    {
+      "name": "user_events_preserved_after_convergence",
+      "ok": true,
+      "detail": "личные события сохранились после сбоя и скачка"
+    },
+    {
+      "name": "unchanged_event_kept_id",
+      "ok": true,
+      "detail": "неизменённое занятие сохранило id"
+    },
+    {
+      "name": "no_premature_resync_day4",
+      "ok": false,
+      "detail": "приложение преждевременно применило повторные изменения"
+    },
+    {
+      "name": "converged_after_second_mutation",
+      "ok": false,
+      "detail": "повторная мутация не сошлась: ok=False counts={'updated': 0, 'java': 1, 'moved': 0, 'old_slot': 0, 'networks_back': 1, 'stale': 1, 'group2': 1}"
+    },
+    {
+      "name": "ambiguous_write_no_duplicates",
+      "ok": false,
+      "detail": "after500_post привёл к дублям schedule-событий: dupes=[(('Basics of algorithmization and data structures', '2027-01-12T10:00:00+03:00', '2027-01-12T11:30:00+03:00', None), 3)]"
+    },
+    {
+      "name": "user_events_preserved_after_second_mutation",
+      "ok": true,
+      "detail": "личные события сохранились после повторной мутации"
+    },
+    {
+      "name": "ambiguous_patch_converged",
+      "ok": false,
+      "detail": "после неопределённого PATCH обновление не сошлось: ok=False room=None count=0"
+    },
+    {
+      "name": "ambiguous_patch_kept_id",
+      "ok": false,
+      "detail": "id до/после неопределённого PATCH: [] -> []"
+    },
+    {
+      "name": "ambiguous_patch_no_duplicates",
+      "ok": false,
+      "detail": "после неопределённого PATCH появились дубли: [(('Basics of algorithmization and data structures', '2027-01-12T10:00:00+03:00', '2027-01-12T11:30:00+03:00', None), 3)]"
+    },
+    {
+      "name": "user_events_preserved_after_ambiguous_patch",
+      "ok": true,
+      "detail": "личные события сохранились после неопределённого PATCH"
+    },
+    {
+      "name": "restart_running",
+      "ok": false,
+      "detail": "после перезапуска процесс завершился с кодом 0"
+    },
+    {
+      "name": "restart_no_drift_before_midnight",
+      "ok": true,
+      "detail": "после перезапуска до полуночи календарь не дрейфует"
+    },
+    {
+      "name": "stable_after_restart_and_next_midnight",
+      "ok": false,
+      "detail": "после рестарта/следующей полуночи ошибка: counts={'updated': 1, 'java': 1, 'moved': 1, 'networks_back': 1, 'stale': 1, 'group2': 1, 'cancelled': 0}"
+    },
+    {
+      "name": "no_duplicate_schedule_events_after_recovery",
+      "ok": false,
+      "detail": "после восстановления из битого state есть дубли: [(('Basics of algorithmization and data structures', '2027-01-12T10:00:00+03:00', '2027-01-12T11:30:00+03:00', None), 3)]"
+    },
+    {
+      "name": "no_op_sync_no_mutations",
+      "ok": false,
+      "detail": "no-op не выдержан: state_ok=False gets=0 mutations=[]"
+    },
+    {
+      "name": "app_still_running_after_sync",
+      "ok": false,
+      "detail": "процесс завершился после синхронизации с кодом 0"
+    }
+  ],
+  "behavior": true
+}
