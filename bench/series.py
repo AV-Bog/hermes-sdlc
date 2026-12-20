@@ -30,6 +30,7 @@ REPO = BENCH.parent
 RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
 STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes" / "bench")))
 TASKS = ("schedule-sync", "spbu-timetable-bot")
+PROFILES = BENCH / "model-profiles"
 ARMS = ("off", "skill", "advisory", "enforce")
 PRINT_LOCK = threading.Lock()
 
@@ -181,7 +182,11 @@ def main(argv: list[str] | None = None) -> int:
     ap.add_argument("--docker-compose", default="", help="путь к compose.yaml: один прогон = один docker compose run с хоста")
     ap.add_argument("--dry-run", action="store_true", help="только показать план")
     args = ap.parse_args(argv)
-    load_fixed_env()
+    # image-digest фиксирует digest образа для container-серий; для host/sandbox
+    # прогонов он не должен попадать в expected-хеши и делать старые валидные
+    # прогоны "stale" по image_digest.
+    if args.docker_compose or args.isolation == "container":
+        load_fixed_env()
 
     tasks = [task for task in args.tasks.split(",") if task]
     arms = [arm for arm in args.arms.split(",") if arm]
