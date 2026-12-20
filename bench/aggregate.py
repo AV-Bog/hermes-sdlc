@@ -10,6 +10,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import statistics
 import sys
@@ -18,9 +19,9 @@ from pathlib import Path
 from typing import Any
 
 BENCH = Path(__file__).resolve().parent
-RUNS = BENCH / "runs"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
 PROFILES = BENCH / "model-profiles"
-STATE_ROOT = Path.home() / ".hermes" / "bench"
+STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes" / "bench")))
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 EMPTY = "—"
@@ -319,6 +320,14 @@ def aggregate_arm(task: str, arm: str, entries: list[tuple[str, dict | None]],
     }
 
 
+def read_meta(task: str, name: str) -> dict | None:
+    """meta.json из STATE_ROOT; при отсутствии — fallback в каталог прогона (docker host-режим)."""
+    meta = read_json(STATE_ROOT / task / name / "meta.json")
+    if meta is None:
+        meta = read_json(RUNS / task / name / "meta.json")
+    return meta
+
+
 def aggregate_task(profile: str, task: str, arm: str | None = None) -> dict[str, Any]:
     expected_hashes = resolve_expected(profile, [task])["expected"].get(task)
     runs = find_runs(profile, task, arm)
@@ -328,7 +337,7 @@ def aggregate_task(profile: str, task: str, arm: str | None = None) -> dict[str,
             continue
         entries_by_arm[arm_name] = []
         for name in names:
-            meta = read_json(STATE_ROOT / task / name / "meta.json")
+            meta = read_meta(task, name)
             entries_by_arm[arm_name].append((name, meta))
 
     arms = [aggregate_arm(task, name, entries_by_arm[name], expected_hashes)

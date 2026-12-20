@@ -14,6 +14,7 @@ from __future__ import annotations
 
 import argparse
 import json
+import os
 import re
 import sys
 import time
@@ -21,9 +22,9 @@ from pathlib import Path
 from typing import Any
 
 BENCH = Path(__file__).resolve().parent
-RUNS = BENCH / "runs"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
 PROFILES = BENCH / "model-profiles"
-STATE_ROOT = Path.home() / ".hermes" / "bench"
+STATE_ROOT = Path(os.environ.get("BENCH_STATE_ROOT", str(Path.home() / ".hermes" / "bench")))
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 ARMS = ("off", "skill", "advisory", "enforce")
 EXPECTED_PER_ARM = 10
@@ -153,12 +154,12 @@ def check_meta(meta: dict, arm: str, repeat: int, task: str, profile: str,
             problems.append("нет meta.model")
         elif meta["model"] != expected_model:
             problems.append(f"meta.model={meta['model']!r}, ожидалось {expected_model!r}")
-    expected_hashesisional = expectations.get("provisional", False)
+    expected_provisional = expectations.get("provisional", False)
     if "provisional" not in meta:
         problems.append("нет meta.provisional")
-    elif meta["provisional"] is not expected_hashesisional:
+    elif meta["provisional"] is not expected_provisional:
         problems.append(
-            f"meta.provisional={meta['provisional']!r}, ожидалось {expected_hashesisional!r}")
+            f"meta.provisional={meta['provisional']!r}, ожидалось {expected_provisional!r}")
 
     valid = meta.get("valid") is True
     if not valid:

@@ -25,7 +25,7 @@ from pathlib import Path
 from typing import Any
 
 BENCH = Path(__file__).resolve().parent
-RUNS = BENCH / "runs"
+RUNS = Path(os.environ.get("BENCH_RUNS_DIR", str(BENCH / "runs")))
 PROFILES = BENCH / "model-profiles"
 TASKS = ("schedule-sync", "spbu-timetable-bot")
 EMPTY = "—"
